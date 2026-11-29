@@ -7,7 +7,10 @@ from .models import TaskNotification
 
 
 class TaskCreateInputSerializer(StrictInputMixin, serializers.Serializer):
-    assignee_id = serializers.IntegerField(min_value=1)
+    assignee_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), required=False)
+    # Deprecated compatibility fields for clients deployed before unified assignees.
+    assignee_id = serializers.IntegerField(min_value=1, required=False)
+    secondary_assignee_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), required=False)
     title = serializers.CharField(max_length=200, allow_blank=False, trim_whitespace=True)
     description = serializers.CharField(allow_blank=False, trim_whitespace=True)
     required_materials = serializers.CharField(allow_blank=True, trim_whitespace=True, required=False)
@@ -17,6 +20,12 @@ class TaskCreateInputSerializer(StrictInputMixin, serializers.Serializer):
     tag_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), required=False)
 
     def validate(self, attrs):
+        if "assignee_ids" in attrs and ("assignee_id" in attrs or "secondary_assignee_ids" in attrs):
+            raise serializers.ValidationError({"assignee_ids": "请只提交负责人列表。"})
+        if "assignee_ids" not in attrs and "assignee_id" not in attrs:
+            raise serializers.ValidationError({"assignee_ids": "至少选择一名负责人。"})
+        if "assignee_ids" in attrs and not attrs["assignee_ids"]:
+            raise serializers.ValidationError({"assignee_ids": "至少选择一名负责人。"})
         estimated_start = attrs.get("estimated_start_at")
         due_at = attrs.get("due_at")
         if estimated_start is not None and due_at is not None and estimated_start > due_at:
@@ -25,7 +34,10 @@ class TaskCreateInputSerializer(StrictInputMixin, serializers.Serializer):
 
 
 class TaskInputSerializer(StrictInputMixin, serializers.Serializer):
+    assignee_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), required=False)
+    # Deprecated compatibility fields for clients deployed before unified assignees.
     assignee_id = serializers.IntegerField(min_value=1, required=False)
+    secondary_assignee_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), required=False)
     title = serializers.CharField(max_length=200, allow_blank=False, trim_whitespace=True, required=False)
     description = serializers.CharField(allow_blank=False, trim_whitespace=True, required=False)
     required_materials = serializers.CharField(allow_blank=True, trim_whitespace=True, required=False)
@@ -35,6 +47,10 @@ class TaskInputSerializer(StrictInputMixin, serializers.Serializer):
     tag_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), required=False)
 
     def validate(self, attrs):
+        if "assignee_ids" in attrs and ("assignee_id" in attrs or "secondary_assignee_ids" in attrs):
+            raise serializers.ValidationError({"assignee_ids": "请只提交负责人列表。"})
+        if "assignee_ids" in attrs and not attrs["assignee_ids"]:
+            raise serializers.ValidationError({"assignee_ids": "至少选择一名负责人。"})
         estimated_start = attrs.get("estimated_start_at")
         due_at = attrs.get("due_at")
         if estimated_start is not None and due_at is not None and estimated_start > due_at:
@@ -86,6 +102,8 @@ class TaskSummarySerializer(serializers.Serializer):
     assignee_id = serializers.IntegerField()
     creator_name = serializers.CharField()
     assignee_name = serializers.CharField()
+    assignee_ids = serializers.ListField(child=serializers.IntegerField())
+    assignee_names = serializers.CharField()
     approval_status = serializers.CharField()
     completion_status = serializers.CharField()
     lifecycle_status = serializers.CharField()
@@ -125,6 +143,8 @@ class TaskSubmissionSerializer(serializers.Serializer):
 class TaskDetailSerializer(TaskSummarySerializer):
     creator = AuthorBriefSerializer()
     assignee = AuthorBriefSerializer()
+    assignees = AuthorBriefSerializer(many=True)
+    secondary_assignees = AuthorBriefSerializer(many=True)
     description = serializers.CharField()
     required_materials = serializers.CharField()
     association_note = serializers.CharField()
@@ -146,6 +166,7 @@ class QueueItemSerializer(serializers.Serializer):
     title = serializers.CharField()
     creator = AuthorBriefSerializer()
     assignee = AuthorBriefSerializer()
+    assignees = AuthorBriefSerializer(many=True)
     approver = AuthorBriefSerializer()
     approval_status = serializers.CharField()
     submitted_at = serializers.DateTimeField()

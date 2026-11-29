@@ -15,11 +15,52 @@
 > 维护说明：由项目统筹与后端同学共同维护，作为 API 设计的持续文档。接口路径、字段名和错误格式可随开发协商调整。  
 > 依据：`docs/requirements/01` 至 `09`、`docs/cooperate/swagger-guide.md` 与当前 Django 骨架。需求变化时以最新确认的需求为准。
 
+## 功能 11（Issue #48）：资料校验与多负责人任务
+
+以下为已实现的后端契约，与 OpenAPI 一致。Web 与 Android 使用该契约联调。
+
+### 个人资料字段校验
+
+员工创建接口 `POST /api/v1/admin/users/` 与本人资料接口 `PATCH /api/v1/app/me/` 使用同一套姓名、手机号和身份证号校验；Web 和 Android 在请求前执行相同的前置校验，后端仍须在保存前独立校验。
+
+| 字段 | API 字段 | 校验规则 |
+|---|---|---|
+| 姓名 | `display_name` | 创建时必填；PATCH 提交时校验；1–50 个字符；允许 Unicode 字母、姓名常见间隔点、空格、连字符和撇号；拒绝数字及其他符号（包括 `@`、`!` 和 emoji）；不要求全局唯一 |
+| 手机号 | `username` | 创建时必填，PATCH 提交时校验；恰为 11 位 ASCII 数字；不校验号段；作为 App 登录手机号，在全体账号中全局唯一，停用账号仍占用 |
+| 身份证号 | `id_number` | 创建时必填，PATCH 提交时校验；大陆居民身份证 18 位格式，前 17 位为 ASCII 数字、末位为数字或 `X`，出生日期有效且校验码正确；去除首尾空格、将 `x` 规范为 `X`；在所有业务账号（含停用账号）中唯一 |
+
+App 可分别提交或同时提交个人资料字段。一次请求含多个字段时，后端在同一数据库事务中完成格式、唯一性校验与保存，任一字段失败则整次更新回滚。历史资料不批量回填，App 只校验本次提交的字段。Web 员工资料更新接口仍不接受姓名、手机号、身份证号或密码字段。
+
+### 多位平等负责人
+
+任务只有一个“负责人”字段，可选择一名或多名负责人。创建请求使用必填非空数组 `assignee_ids`；编辑请求如提交该字段，按完整集合替换，空数组无效，省略则不变。数组内不得重复，所有人员必须符合当前创建人的可指派范围且账号启用。负责人之间没有主次或权限差异。
+
+```json
+{
+  "title": "完成客户交付方案",
+  "assignee_ids": [42, 51, 52]
+}
+```
+
+数组顺序不表示优先级；只调整顺序不触发修改。负责人集合变更时，整个集合重新校验。任务创建/编辑权限、审批人和直接派发人/验收人规则沿用现有契约；审批通过后的负责人集合变更属于关键定义变更，须重新审批；创始人的任务沿用免审批规则，已批准的改派只向新增负责人发送派发通知。
+
+- `GET /api/v1/app/tasks/` 与 `GET /api/v1/app/tasks/subordinates/`：`scope=mine`/`task_scope=assigned` 匹配当前用户作为任一负责人的已审批任务；列表返回 `assignees` 及 `assignee_names`，同一任务只返回一次。下属查询按授权目标成员过滤；`scope=all` 与置顶接口按本人创建或承担的范围查询。
+- `GET /api/v1/app/tasks/{id}/`：返回完整的 `assignees` 数组；任务详情统一显示负责人名单，不区分主次。
+- `POST /api/v1/app/tasks/`、`PATCH /api/v1/app/tasks/{id}/`：接受 `assignee_ids`，并由后端校验候选资格、启用状态、重复人员和可修改状态。
+- `POST /api/v1/app/tasks/{id}/updates/`：任一负责人可追加进展，记录真实操作人。提交成果待验收或被退回期间仍允许所有负责人更新进展；任务完成或取消后不允许更新。
+- `POST /api/v1/app/tasks/{id}/submissions/`：任一负责人可进行首次成果提交。存在待验收提交时不可重复提交；如成果被退回，仅该任务首次提交人可修改并重新提交。首次提交人由最早的 `TaskSubmission.submitted_by` 确定。已有 `POST /api/v1/app/tasks/{id}/resubmit/` 仍供创建人编辑被审批退回的任务后重新送审。
+- `GET /api/v1/app/organization/tree/`：创始人的负责人选择器同时提供搜索栏和公司组织树。无关键词时显示组织树，根节点为创始人和各部门，部门/团队节点可展开或收起；有关键词时按姓名或职位搜索当前有权指派的启用成员，并显示匹配人员结果；清空关键词后恢复组织树。搜索可复用 `GET /api/v1/app/organization/assignable-users/?keyword=...`，其结果必须限于创始人有权指派的启用成员。其他角色继续使用可搜索的扁平候选人列表，不显示树。
+- 新任务通过审批后，向每位负责人分别生成 `assignment_received` 通知；创建人若同时是负责人，不向本人发送自己的派发通知。取消已审批任务时，仅向创建人之外的负责人发送取消通知。验收通过/退回通知仅发给该成果的提交人。进展与提交动态归属实际操作人；验收动态仍归实际验收人，不复制给负责人。通知列表、未读数和工作视图按接收人/实际操作人规则返回。
+
+任务历史及 App 操作审计的 `assignee_ids` 前后值用 `[{id, display_name}]` 保存操作时的姓名。工作视图任务条归属每位负责人；进展和成果提交动态只归属实际操作人，不按负责人列表复制动态。详见 `docs/requirements/04-month-week-day-work-views.md`。
+
+为兼容已部署的旧客户端，后端暂时仍接受 `assignee_id` 与 `secondary_assignee_ids`，并在响应中保留 `assignee`/`secondary_assignees` 字段；这些字段仅映射到负责人集合，不再具有权限含义。新客户端和文档统一使用 `assignee_ids` 与 `assignees`。
+
 ## 1. 设计约定
 
 ### 1.1 当前实现与目标接口
 
-当前已实现健康检查、文档、版本化账号/组织接口、Issue #20、#21、#22 的业务端接口及 Issue #29 的工作视图接口。版本化 API 已采用统一外层响应；健康检查保持原响应。
+当前已实现健康检查、文档、版本化账号/组织接口、Issue #20、#21、#22 的业务端接口及 Issue #29 的工作视图接口，以及 Issue #48 的后端资料校验与多人任务接口。版本化 API 已采用统一外层响应；健康检查保持原响应。
 
 | 当前已存在 | 路径 |
 |---|---|
@@ -169,7 +210,7 @@ Issue #1 的账号创建对齐已实现：`POST /api/v1/admin/users/` 使用 `us
 
 #### GET /api/v1/admin/app-operation-logs/{id}/
 
-返回列表摘要字段，并额外返回 `before_data` 与 `after_data` 中允许展示的变更字段值。任务、日志及其进度/验收/评论等用于人工找回的业务内容可在详情中显示；密码、完整身份证号、令牌和头像二进制永不返回。标签关联的 `tag_ids` 快照使用 `[{"id": 标签ID, "name": "操作时标签名称"}]`；任务负责人的 `assignee_id` 快照使用 `{"id": 员工ID, "display_name": "操作时姓名"}`。名称均在操作时固化；旧记录若只有数字 ID，服务端读取时尽可能依据保留的标签或员工记录补出名称。创建操作的 `before_data` 为空。该接口不提供一键恢复，管理员需按正常业务流程人工处理。
+返回列表摘要字段，并额外返回 `before_data` 与 `after_data` 中允许展示的变更字段值。任务、日志及其进度/验收/评论等用于人工找回的业务内容可在详情中显示；密码、完整身份证号、令牌和头像二进制永不返回。标签关联的 `tag_ids` 快照使用 `[{"id": 标签ID, "name": "操作时标签名称"}]`；任务负责人集合的 `assignee_ids` 快照使用 `[{"id": 员工ID, "display_name": "操作时姓名"}]`。名称均在操作时固化；旧记录若只有数字 ID，服务端读取时尽可能依据保留的标签或员工记录补出名称。创建操作的 `before_data` 为空。该接口不提供一键恢复，管理员需按正常业务流程人工处理。
 
 列表与详情响应均设置 `Cache-Control: no-store`。未登录返回 `401`，非管理员返回 `403`，记录不存在返回 `404`。审计读取不改变记录状态，也不产生新的员工 App 操作记录。
 
@@ -218,8 +259,8 @@ Issue #1 的账号创建对齐已实现：`POST /api/v1/admin/users/` 使用 `us
 | `GET /api/v1/app/task-approvals/inbox/` | 待当前上级审批任务；不提供已完成/未完成筛选 |
 | `GET /api/v1/app/task-approvals/outbox/` | 当前用户创建、等待上级审批或已退回待修改的任务；不提供完成状态筛选 |
 | `GET /api/v1/app/tasks/{id}/` | 任务详情；返回审批/验收历史、进展和全部标签；服务端校验原任务可见性，App 按创建人、直属审批人、负责人或只读查看者关系展示相应内容 |
-| `GET /api/v1/app/tasks/{id}/history/` | 返回当前用户有权查看的任务创建及定义变更记录，含操作人、时间和变更字段；标签及负责人前后值包含 ID 与名称 |
-| `POST /api/v1/app/tasks/` | 普通入口创建任务；可选提交 `tag_ids`；创始人可指派给本公司任一成员，其他角色按各自组织范围选择负责人；创建人有直属上级则进入待审批 |
+| `GET /api/v1/app/tasks/{id}/history/` | 返回当前用户有权查看的任务创建及定义变更记录，含操作人、时间和变更字段；标签及负责人集合前后值包含 ID 与名称 |
+| `POST /api/v1/app/tasks/` | 普通入口创建任务；必填 `assignee_ids`，可选提交 `tag_ids`；创始人可指派给本公司任一成员，其他角色按各自组织范围选择一名或多名负责人；创建人有直属上级则进入待审批 |
 | `PATCH /api/v1/app/tasks/{id}/` | 按原任务编辑权限修改任务；可选提交 `estimated_start_at`（ISO 8601 或 `null`）；计划开始或截止时间变更按关键定义重新审批；单独改标签不触发重新审批 |
 | `POST /api/v1/app/tasks/{id}/resubmit/` | 创建人完成退回任务编辑后重新送直属上级审批 |
 | `POST /api/v1/app/tasks/{id}/approval/` | 上级审批通过或退回；退回必须附原因 |
@@ -258,6 +299,8 @@ Content-Type: application/json
     "title": "完成客户需求梳理",
     "creator_name": "王世鑫",
     "assignee_name": "闵世宇",
+    "assignee_ids": [42, 51],
+    "assignee_names": "闵世宇、曲懿涵",
     "approval_status": "approved",
     "completion_status": "unfinished",
     "lifecycle_status": "active"
@@ -276,15 +319,15 @@ Content-Type: application/json
 
 通知只通过 App 内列表提供，不发送操作系统推送。创建人有直属上级时，任务进入待审批状态即向该直属上级生成审批通知；每轮审批通过或退回后，另向创建人生成“审批通过”或“审批退回”结果通知，退回通知包含原因。审批通过后，他人创建并派发给当前用户的任务生成新任务通知。本人创建并由本人承担的任务不生成新任务通知。
 
-任务通知类型为 `approval_required`、`approval_approved`、`approval_returned`、`assignment_received`、`task_cancelled`、`submission_received`、`submission_accepted` 和 `submission_returned`。`approval_required` 发给待审批的直属上级；审批通过或退回后结束该条待审批通知，并按审批轮次向创建人生成独立结果通知。结果通知保留本轮决定和意见，不因后续重新送审而覆盖。取消待审批任务时，关闭其待审批通知并通知当前待审批的直属上级；取消已审批且派发给他人的任务时，关闭尚未处理的派发/提交/退回通知并通知负责人。审批退回后、重新审批通过前取消的任务尚未进入负责人任务列表，不向负责人发送取消通知。提交完成结果通知直接派发人；验收通过或退回通知负责人，退回通知包含原因。重新提交会结束上一次验收退回通知。取消、验收或重新提交等流程变化通过 `resolved_at` 结束待处理通知，但审批结果事件通知不会因后续轮次自动结束。`unread_only=true` 与未读数只包含 `is_read=false` 且 `resolved_at=null` 的通知。
+任务通知类型为 `approval_required`、`approval_approved`、`approval_returned`、`assignment_received`、`task_cancelled`、`submission_received`、`submission_accepted` 和 `submission_returned`。`approval_required` 发给待审批的直属上级；审批通过或退回后结束该条待审批通知，并按审批轮次向创建人生成独立结果通知。结果通知保留本轮决定和意见，不因后续重新送审而覆盖。取消待审批任务时，关闭其待审批通知并通知当前待审批的直属上级；取消已审批任务时，关闭尚未处理的派发、提交和退回通知，并向创建人之外的每位负责人发送取消通知。审批退回后、重新审批通过前取消的任务尚未进入负责人任务列表，不向负责人发送取消通知。提交完成结果通知直接派发人；验收通过或退回只通知该提交的实际提交人，退回通知包含原因。重提会结束上一次验收退回通知。取消、验收或重提等流程变化通过 `resolved_at` 结束待处理通知，但审批结果事件通知不会因后续轮次自动结束。`unread_only=true` 与未读数只包含 `is_read=false` 且 `resolved_at=null` 的通知。
 
-创建任务时 `assignee_id`、`title`、`description`、`due_at` 为必填字段；`estimated_start_at`、`required_materials`、`association_note` 和 `tag_ids` 为可选字段。`estimated_start_at` 是可空的计划开始时间，不能晚于必填的 `due_at`；编辑时可以传 ISO 8601 日期时间或 `null` 清除。截止时间仍精确到分钟，列表筛选 `due_from`、`due_to`、`estimated_start_from` 和 `estimated_start_to` 均为含边界的 `YYYY-MM-DD` 日期筛选。编辑任务使用部分更新，字段可按需提交。任务创建及编辑的 `TaskSummary`、`TaskDetail` 响应始终包含 `estimated_start_at`，未设置时返回 `null`。
+创建任务时 `assignee_ids`（至少一人）、`title`、`description`、`due_at` 为必填字段；`estimated_start_at`、`required_materials`、`association_note` 和 `tag_ids` 为可选字段。`estimated_start_at` 是可空的计划开始时间，不能晚于必填的 `due_at`；编辑时可以传 ISO 8601 日期时间或 `null` 清除。截止时间仍精确到分钟，列表筛选 `due_from`、`due_to`、`estimated_start_from` 和 `estimated_start_to` 均为含边界的 `YYYY-MM-DD` 日期筛选。编辑任务使用部分更新，字段可按需提交；提交 `assignee_ids` 时以完整数组替换负责人集合，空数组无效，顺序不代表优先级。任务创建及编辑的 `TaskSummary`、`TaskDetail` 响应始终包含 `assignees` 与 `assignee_names`；未设置预计开始时间时 `estimated_start_at` 返回 `null`。
 
 建议创建任务请求示例：
 
 ```json
 {
-  "assignee_id": 42,
+  "assignee_ids": [42, 51],
   "title": "完成客户需求梳理",
   "description": "整理本周收集到的需求并形成结论",
   "required_materials": "需求清单与评审结论",
@@ -294,7 +337,7 @@ Content-Type: application/json
 }
 ```
 
-服务端根据登录人、组织关系和目标负责人决定是否需要审批，客户端不得自行传入/覆盖 `approval_status`、创建人或完成状态。接口不接收跨部门标记；是否允许负责人由服务端按角色、部门关系校验。关联说明为自由文本，不建立上级任务外键或任务树。任务创建请求可选 `tag_ids`；首次创建按数组顺序添加关联。更新请求只有在字段存在时才变更标签关联，`[]` 表示清空；保存时保留仍在目标集合中的原关联顺序，新增标签按数组顺序追加。停用标签只允许保留当前仍存在的关联，移除后不能重新关联。
+服务端根据登录人、组织关系和负责人集合决定是否需要审批，客户端不得自行传入/覆盖 `approval_status`、创建人或完成状态。接口不接收跨部门标记；负责人集合由服务端按角色、部门关系校验。关联说明为自由文本，不建立上级任务外键或任务树。任务创建请求可选 `tag_ids`；首次创建按数组顺序添加关联。更新请求只有在字段存在时才变更标签关联，`[]` 表示清空；保存时保留仍在目标集合中的原关联顺序，新增标签按数组顺序追加。停用标签只允许保留当前仍存在的关联，移除后不能重新关联。
 
 ### 3.3 日志
 
@@ -324,7 +367,7 @@ Content-Type: application/json
 
 视图为只读聚合，不单独保存日历副本。普通 App 用户默认查询本人视图；查看下属视图统一从“组织关系”成员资料页的“查看视图”入口进入。`user_id` 可指定本人或当前用户有权限查看的下属，服务端每次请求均校验目标成员是否在该用户的工作视图授权范围内；组织树和成员资料可见不代表视图数据可见。任务条只返回已审批且未取消的负责人任务；任务是否完成或逾期均不作为独立过滤条件，是否显示只由任务日期跨度与所选月、周或日是否相交决定。日期跨度起点优先取 `estimated_start_at` 的业务时区日期；该字段为空时取任务原始 `created_at` 的业务时区日期，终点为截止日期。回退值仅用于展示，不是实际开始时间；待审批任务不进入任务条，审批通过或重新审批不会改写原始创建时间。月视图任务及周/日全天任务响应均提供 `bar_color`，服务端按当前仍关联标签中最早建立的关系确定颜色；停用标签仍提供原颜色，无关联标签时提供中性灰色。任务条仅显示标题，工作视图响应不提供供任务条展示的标签名称。
 
-任务条与动态采用不同归属口径：月、周、日任务条按 `assignee_id` 查询；周/日动态按具体操作记录中的操作人查询。动态包括任务创建/提交审批、任务定义修改、重新提交审批、审批通过/退回、任务取消、负责人进展更新、完成提交、验收通过/退回；自我负责任务提交即完成只产生一条“提交并完成”动态。创建/修改/审批/取消等操作显示在实际操作人的视图，不复制给负责人；验收事件归验收人，不归负责人。待审批任务可有创建人或审批人的动态，但不显示任务条。每条动态还须通过当前请求人的任务可见权限校验，不能因操作人视图扩大任务详情访问权。
+任务条与动态采用不同归属口径：月、周、日任务条按负责人集合查询，同一任务在各自视图各显示一次；周/日动态按具体操作记录中的操作人查询。动态包括任务创建/提交审批、任务定义修改、重新提交审批、审批通过/退回、任务取消、负责人进展更新、完成提交、验收通过/退回；自我负责任务提交即完成只产生一条“提交并完成”动态。创建/修改/审批/取消等操作显示在实际操作人的视图，不复制给负责人；验收事件归验收人，不归负责人。待审批任务可有创建人或审批人的动态，但不显示任务条。每条动态还须通过当前请求人的任务可见权限校验，不能因操作人视图扩大任务详情访问权。
 
 周/日动态响应至少包含 `occurred_at`、`task_id`、`task_title`、`event_type`、`tag_color`。`tag_color` 根据任务当前最早建立的关联标签计算；无标签时为中性灰色，不返回供动态卡片展示的标签名称。周、日动态卡片采用相同展示信息：时间点、任务标题和动态类型；响应不提供动态摘要字段。周视图全天任务可横跨多天；固定日期条和全天区域不随时间轴滚动，动态按实际发生日期/小时归列。
 
@@ -1704,6 +1747,8 @@ Issue2 不提供 `POST /api/v1/admin/users/{id}/reset-password/`。员工密码�
         "title": "完成需求梳理",
         "creator_name": "李经理",
         "assignee_name": "张三",
+        "assignee_ids": [54, 63],
+        "assignee_names": "张三、李四",
         "completion_status": "unfinished",
         "approval_status": "approved",
         "estimated_start_at": "2026-10-19T09:30:00+08:00",
@@ -1735,6 +1780,8 @@ Issue2 不提供 `POST /api/v1/admin/users/{id}/reset-password/`。员工密码�
         "title": "整理测试报告",
         "creator_name": "张三",
         "assignee_name": "张三",
+        "assignee_ids": [31],
+        "assignee_names": "张三",
         "completion_status": "unfinished",
         "approval_status": "approved",
         "due_at": "2026-10-21T18:00:00+08:00"
@@ -1768,6 +1815,12 @@ Issue2 不提供 `POST /api/v1/admin/users/{id}/reset-password/`。员工密码�
           "id": 54,
           "display_name": "赵六"
         },
+        "assignees": [
+          { "id": 54, "display_name": "赵六" },
+          { "id": 63, "display_name": "钱七" }
+        ],
+        "assignee_ids": [54, 63],
+        "assignee_names": "赵六、钱七",
         "completion_status": "unfinished",
         "due_at": "2026-10-22T18:00:00+08:00"
       }
@@ -1803,6 +1856,10 @@ Issue2 不提供 `POST /api/v1/admin/users/{id}/reset-password/`。员工密码�
           "id": 42,
           "display_name": "张三"
         },
+        "assignees": [
+          { "id": 42, "display_name": "张三" },
+          { "id": 51, "display_name": "李四" }
+        ],
         "approval_status": "pending",
         "submitted_at": "2026-10-11T09:00:00+08:00"
       }
@@ -1830,6 +1887,12 @@ Issue2 不提供 `POST /api/v1/admin/users/{id}/reset-password/`。员工密码�
       {
         "task_id": 104,
         "title": "整理客户反馈",
+        "creator": { "id": 31, "display_name": "李经理" },
+        "assignee": { "id": 42, "display_name": "张三" },
+        "assignees": [
+          { "id": 42, "display_name": "张三" },
+          { "id": 51, "display_name": "李四" }
+        ],
         "approver": {
           "id": 1,
           "display_name": "王总"
@@ -1863,6 +1926,12 @@ Issue2 不提供 `POST /api/v1/admin/users/{id}/reset-password/`。员工密码�
       "id": 42,
       "display_name": "张三"
     },
+    "assignees": [
+      { "id": 42, "display_name": "张三" },
+      { "id": 51, "display_name": "李四" }
+    ],
+    "assignee_ids": [42, 51],
+    "assignee_names": "张三、李四",
     "title": "完成需求梳理",
     "description": "整理本周收集到的需求并形成结论",
     "required_materials": "需求清单与评审结论",
@@ -1914,9 +1983,12 @@ Issue2 不提供 `POST /api/v1/admin/users/{id}/reset-password/`。员工密码�
             "before": "2026-10-20T18:00:00+08:00",
             "after": "2026-10-21T18:00:00+08:00"
           },
-          "assignee_id": {
-            "before": {"id": 42, "display_name": "王小明"},
-            "after": {"id": 63, "display_name": "陈小丽"}
+          "assignee_ids": {
+            "before": [{"id": 42, "display_name": "王小明"}],
+            "after": [
+              {"id": 42, "display_name": "王小明"},
+              {"id": 63, "display_name": "陈小丽"}
+            ]
           },
           "tag_ids": {
             "before": [{"id": 21, "name": "客户跟进"}],
@@ -1936,7 +2008,7 @@ Issue2 不提供 `POST /api/v1/admin/users/{id}/reset-password/`。员工密码�
 
 `tag_ids.before` 与 `tag_ids.after` 均为有序对象数组，按各自关联顺序返回 `{id, name}`；`name` 是记录产生时的标签名称快照。历史数据中若仍是数字 ID，读取接口会尽可能从标签记录补充名称。
 
-`assignee_id.before` 与 `assignee_id.after` 返回 `{id, display_name}` 快照；姓名取操作发生时的员工姓名。旧历史若只有数字 ID，读取接口会尽可能从员工记录补充姓名。Android 和 Web 均以“姓名（ID）”显示负责人变更。
+`assignee_ids.before` 与 `assignee_ids.after` 返回 `[{id, display_name}]` 快照；姓名取操作发生时的员工姓名。旧历史中的 `assignee_id` 与 `secondary_assignee_ids` 会在读取时兼容显示为负责人集合。Android 和 Web 均以“姓名（ID）”显示负责人变更。
 
 #### POST /api/v1/app/tasks/
 
@@ -1944,7 +2016,7 @@ Issue2 不提供 `POST /api/v1/admin/users/{id}/reset-password/`。员工密码�
 
 ```json
 {
-  "assignee_id": 42,
+  "assignee_ids": [42],
   "title": "完成客户需求梳理",
   "description": "整理需求并形成结论",
   "required_materials": "需求清单与评审结论",
@@ -1964,7 +2036,9 @@ Issue2 不提供 `POST /api/v1/admin/users/{id}/reset-password/`。员工密码�
   "data": {
     "id": 105,
     "creator_id": 31,
-    "assignee_id": 63,
+    "assignees": [
+      {"id": 42, "display_name": "王小明"}
+    ],
     "title": "完成客户需求梳理",
     "approval_status": "pending",
     "completion_status": "unfinished",

@@ -48,3 +48,13 @@
 - [ ] 4.3 Verify a combined name/identity update either saves both values or neither; verify single-field updates preserve the other value.
 - [ ] 4.4 Verify password values and full identity numbers never appear in prohibited responses, application logs, or audit records.
 - [ ] 4.5 Run strict OpenSpec validation, synchronize the main spec after implementation, and archive the change when all three PRs and acceptance checks are complete.
+
+## Issue 11 follow-up: shared employee-field validation
+
+- [x] 5.1a Web: validate employee name, phone, and mainland national ID before employee-creation requests; align normalization, input boundaries, and field-level messages with the backend.
+- [ ] 5.1b Android: add matching profile-edit validation and field-level messages.
+- [x] 5.2 Enforce the same field formats and global phone/ID uniqueness on backend account creation and App profile updates, including disabled accounts; normalize ID whitespace and `x/X` before checking uniqueness.
+- [x] 5.3 Preserve atomic profile updates when multiple fields are submitted; reject invalid direct API requests without partial writes.
+- [x] 5.4 Add backend validation coverage and synchronize the API, database, requirements, and this OpenSpec change.
+- [x] 5.5a Web: verify profile validators and backend field-error mapping with automated tests and a production build.
+- [ ] 5.5b Android: verify profile validators and backend field-error mapping.
