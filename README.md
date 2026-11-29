@@ -94,6 +94,7 @@ bash scripts/connect-android-backend.sh
 - [`docs/git/git-workflow.md`](docs/git/git-workflow.md)：Issue、分支、提交与 PR 流程
 - [`docs/openspec/openspec-summary.md`](docs/openspec/openspec-summary.md)：OpenSpec 变更范围总览
 - [`docs/cicd/cicd-guide.md`](docs/cicd/cicd-guide.md)：CI/CD 模块协作引导与待办范围
+- [`docs/cicd/jenkins-deploy.md`](docs/cicd/jenkins-deploy.md)：使用 Jenkins 实现自动部署（安装、脚本、任务配置、回滚、排障）
 
 ## 项目协作约定
 
