@@ -39,16 +39,28 @@ def validate_assignee(creator, assignee_id, *, eligible=None):
     return eligible[assignee_id]
 
 
-def validate_task_assignees(creator, primary_id, secondary_ids):
-    if len(secondary_ids) != len(set(secondary_ids)):
-        raise ValidationError({"secondary_assignee_ids": "次要负责人不能重复。"})
-    if primary_id in secondary_ids:
-        raise ValidationError({"secondary_assignee_ids": "主要负责人不能同时是次要负责人。"})
+def validate_assignee_ids(creator, assignee_ids):
+    if not assignee_ids:
+        raise ValidationError({"assignee_ids": "至少选择一名负责人。"})
+    if len(assignee_ids) != len(set(assignee_ids)):
+        raise ValidationError({"assignee_ids": "负责人不能重复。"})
     eligible = {user.pk: user for user in assignable_users(creator)}
-    primary = validate_assignee(creator, primary_id, eligible=eligible)
-    if any(user_id not in eligible for user_id in secondary_ids):
-        raise ValidationError({"secondary_assignee_ids": "次要负责人不在可指派范围内或已停用。"})
-    return primary, [eligible[user_id] for user_id in sorted(secondary_ids)]
+    if any(user_id not in eligible for user_id in assignee_ids):
+        raise ValidationError({"assignee_ids": "负责人不在可指派范围内或已停用。"})
+    return [eligible[user_id] for user_id in assignee_ids]
+
+
+def validate_task_assignees(creator, primary_id, secondary_ids):
+    """Backward-compatible wrapper for callers using the former split fields."""
+    users = validate_assignee_ids(creator, [primary_id, *secondary_ids])
+    return users[0], users[1:]
+
+
+def task_assignees(task):
+    """Return the unified assignee set, retaining the legacy FK as its first entry."""
+    primary = task.assignee
+    others = task.secondary_assignees.select_related("department", "team", "manager").order_by("pk")
+    return [primary, *(user for user in others if user.pk != primary.pk)]
 
 
 def assigned_to(user_ids):
@@ -98,12 +110,11 @@ def require_assignee(task, user):
         raise PermissionDenied("仅任务负责人可执行此操作。")
 
 
-def require_executable(task, user, *, allow_secondary=False):
-    if allow_secondary:
-        if not responsible_for(task, user):
-            raise PermissionDenied("仅任务负责人可执行此操作。")
-    else:
-        require_assignee(task, user)
+def require_executable(task, user, *, allow_secondary=True):
+    # `allow_secondary` remains accepted for older callers, but all assignees now
+    # have the same progress and submission permissions.
+    if not responsible_for(task, user):
+        raise PermissionDenied("仅任务负责人可执行此操作。")
     if task.approval_status != Task.Approval.APPROVED or task.lifecycle_status != Task.Lifecycle.ACTIVE or task.completion_status != Task.Completion.UNFINISHED:
         raise ValidationError("任务尚不可执行、已完成或已取消。")
 
@@ -145,8 +156,8 @@ def resolve_task_notifications(task, notification_types=None, submission=None, *
 
 def send_assignment(task, approval_id=0, *, recipient_ids=None):
     recipients = responsible_ids(task) if recipient_ids is None else set(recipient_ids)
-    if task.creator_id == task.assignee_id:
-        recipients.discard(task.creator_id)
+    # The creator already knows the task they created; do not create a self-assignment notice.
+    recipients.discard(task.creator_id)
     prefix = f"assignment:{task.pk}:{approval_id}"
     # Older assignment events used a key without a recipient suffix.
     existing_recipient = task.notifications.filter(event_key=prefix).values_list("recipient_id", flat=True).first()
@@ -183,9 +194,12 @@ def task_tags(task):
 
 
 def task_summary(task):
+    assignees = task_assignees(task)
     return {"id": task.pk, "title": task.title, "creator_id": task.creator_id,
             "assignee_id": task.assignee_id, "creator_name": task.creator.display_name or task.creator.username,
             "assignee_name": task.assignee.display_name or task.assignee.username,
+            "assignee_ids": [user.pk for user in assignees],
+            "assignee_names": "、".join(user.display_name or user.username for user in assignees),
             "approval_status": task.approval_status, "completion_status": task.completion_status,
             "lifecycle_status": task.lifecycle_status, "estimated_start_at": task.estimated_start_at,
             "due_at": task.due_at}
@@ -193,7 +207,9 @@ def task_summary(task):
 
 def task_detail(task):
     data = task_summary(task)
+    assignees = task_assignees(task)
     data.update(creator=user_brief(task.creator), assignee=user_brief(task.assignee),
+        assignees=[user_brief(user) for user in assignees],
         secondary_assignees=[user_brief(user) for user in task.secondary_assignees.order_by("pk")],
         description=task.description, required_materials=task.required_materials,
         association_note=task.association_note, creator_department_id=task.creator_department_id,

@@ -27,8 +27,8 @@ from .serializers import (CancelInputSerializer, DecisionInputSerializer, Histor
 from .services import (assignable_users, assigned_to, create_approval_round, create_task_notification,
                        json_value, require_creator, require_executable, responsible_for, responsible_ids,
                        resolve_task_notifications, send_assignment, set_task_tags,
-                       subordinate_ids, task_detail, task_summary, task_tags, user_brief,
-                       validate_task_assignees, validated_task_tags, visible_task)
+                       subordinate_ids, task_assignees, task_detail, task_summary, task_tags, user_brief,
+                       validate_assignee_ids, validated_task_tags, visible_task)
 
 
 TASK_DATE_FILTER_PARAMETERS = [
@@ -52,6 +52,25 @@ def form_data(serializer_class, data):
 def require_empty_body(request):
     if request.data:
         raise ValidationError("该操作不接受请求字段。")
+
+
+def requested_assignee_ids(values, task=None):
+    """Normalize the new assignee list and the temporarily supported legacy fields."""
+    if "assignee_ids" in values:
+        return list(values["assignee_ids"])
+    if task is None:
+        primary_id = values.get("assignee_id")
+        secondary_ids = values.get("secondary_assignee_ids", [])
+    else:
+        current = task_assignees(task)
+        primary_id = values.get("assignee_id", task.assignee_id)
+        secondary_ids = values.get(
+            "secondary_assignee_ids",
+            [user.pk for user in current if user.pk != task.assignee_id],
+        )
+    if primary_id is None:
+        return []
+    return [primary_id, *secondary_ids]
 
 
 def filtered_tasks(request, queryset):
@@ -117,9 +136,8 @@ class TaskListView(BusinessAPIView):
     def post(self, request):
         values = form_data(TaskCreateInputSerializer, request.data)
         validate_task_schedule(values.get("estimated_start_at"), values["due_at"])
-        assignee, secondary = validate_task_assignees(
-            request.user, values["assignee_id"], values.get("secondary_assignee_ids", []),
-        )
+        assignees = validate_assignee_ids(request.user, requested_assignee_ids(values))
+        assignee, secondary = assignees[0], assignees[1:]
         tags = validated_task_tags(None, values.get("tag_ids", []))
         try:
             with transaction.atomic():
@@ -136,17 +154,13 @@ class TaskListView(BusinessAPIView):
                 task.secondary_assignees.set(secondary)
                 set_task_tags(task, tags)
                 changes = {key: {"before": None, "after": json_value(value)} for key, value in values.items()
-                           if key not in {"tag_ids", "secondary_assignee_ids"}}
-                if "assignee_id" in changes:
-                    changes["assignee_id"]["after"] = user_reference_snapshot(assignee.pk)
+                           if key not in {"tag_ids", "assignee_ids", "assignee_id", "secondary_assignee_ids"}}
+                changes["assignee_ids"] = {"before": [], "after": [user_brief(user) for user in assignees]}
                 if tags:
                     changes["tag_ids"] = {
                         "before": [],
                         "after": tag_name_snapshots([tag.pk for tag in tags]),
                     }
-                secondary_snapshots = [user_brief(user) for user in secondary]
-                if secondary or "secondary_assignee_ids" in values:
-                    changes["secondary_assignee_ids"] = {"before": [], "after": secondary_snapshots}
                 TaskChangeHistory.objects.create(task=task, actor=request.user,
                     change_type=TaskChangeHistory.Change.CREATED, changes=changes)
                 if task.approval_status == Task.Approval.PENDING:
@@ -157,8 +171,10 @@ class TaskListView(BusinessAPIView):
                     actor=request.user, module=AppOperationAuditLog.Module.TASKS, action="create",
                     object_type="task", object_id=task.pk, object_label=task.title,
                     before={},
-                    after={**values, "tag_ids": [tag.pk for tag in tags],
-                           "secondary_assignee_ids": secondary_snapshots},
+                    after={**{key: value for key, value in values.items()
+                              if key not in {"assignee_ids", "assignee_id", "secondary_assignee_ids"}},
+                           "assignee_ids": [user_brief(user) for user in assignees],
+                           "tag_ids": [tag.pk for tag in tags]},
                 )
         except IntegrityError as exc:
             raise ValidationError("创建任务时发生并发冲突，请重试。") from exc
@@ -239,7 +255,9 @@ class SubordinateTaskListView(BusinessAPIView):
 
 def queue_item(task, approval):
     return {"task_id": task.pk, "title": task.title, "creator": user_brief(task.creator),
-            "assignee": user_brief(task.assignee), "approver": user_brief(approval.approver),
+            "assignee": user_brief(task.assignee),
+            "assignees": [user_brief(user) for user in task_assignees(task)],
+            "approver": user_brief(approval.approver),
             "approval_status": task.approval_status, "submitted_at": approval.created_at}
 
 
@@ -292,28 +310,31 @@ class TaskDetailView(BusinessAPIView):
             changes = {}
             key_changed = False
             secondary = None
+            assignment_changed = False
             previous_assignees = set()
-            if "assignee_id" in values or "secondary_assignee_ids" in values:
-                old_secondary = list(task.secondary_assignees.order_by("pk"))
-                old_secondary_ids = [user.pk for user in old_secondary]
-                previous_assignees = {task.assignee_id, *old_secondary_ids}
-                primary, secondary = validate_task_assignees(
-                    request.user, values.get("assignee_id", task.assignee_id),
-                    values.get("secondary_assignee_ids", old_secondary_ids),
-                )
-                if task.assignee_id != primary.pk:
-                    changes["assignee_id"] = {"before": user_brief(task.assignee), "after": user_brief(primary)}
+            if any(field in values for field in ("assignee_ids", "assignee_id", "secondary_assignee_ids")):
+                old_assignees = task_assignees(task)
+                previous_assignees = {user.pk for user in old_assignees}
+                requested_ids = requested_assignee_ids(values, task)
+                validated = validate_assignee_ids(request.user, requested_ids)
+                requested_set = {user.pk for user in validated}
+                if requested_set != previous_assignees:
+                    # The legacy FK is retained as a storage anchor. Keep it stable
+                    # while it remains selected; it carries no permission meaning.
+                    primary = next((user for user in validated if user.pk == task.assignee_id), validated[0])
+                    secondary = [user for user in validated if user.pk != primary.pk]
+                    new_assignees = [primary, *secondary]
+                    changes["assignee_ids"] = {
+                        "before": [user_brief(user) for user in old_assignees],
+                        "after": [user_brief(user) for user in new_assignees],
+                    }
                     task.assignee = primary
                     task.assignee_department = primary.department
-                if old_secondary_ids != [user.pk for user in secondary]:
-                    changes["secondary_assignee_ids"] = {
-                        "before": [user_brief(user) for user in old_secondary],
-                        "after": [user_brief(user) for user in secondary],
-                    }
-                key_changed = bool(changes)
+                    assignment_changed = True
+                    key_changed = True
 
             for field, value in values.items():
-                if field in {"assignee_id", "secondary_assignee_ids"}:
+                if field in {"assignee_ids", "assignee_id", "secondary_assignee_ids"}:
                     continue
                 if field == "tag_ids":
                     before = [row["id"] for row in task_tags(task)]
@@ -333,7 +354,7 @@ class TaskDetailView(BusinessAPIView):
                         key_changed = True
             if changes:
                 task.save()
-                if "secondary_assignee_ids" in changes:
+                if assignment_changed:
                     task.secondary_assignees.set(secondary)
                 set_task_tags(task, tags)
                 history = TaskChangeHistory.objects.create(task=task, actor=request.user,
@@ -355,7 +376,7 @@ class TaskDetailView(BusinessAPIView):
                             task, [TaskNotification.Type.ASSIGNMENT_RECEIVED],
                             recipient_ids=previous_assignees - current_assignees,
                         )
-                        if "assignee_id" in changes:
+                        if "assignee_ids" in changes:
                             resolve_task_notifications(task, [TaskNotification.Type.SUBMISSION_RETURNED])
                         send_assignment(task, history.pk, recipient_ids=current_assignees - previous_assignees)
                 record_app_operation(
@@ -508,9 +529,17 @@ class TaskSubmissionView(BusinessAPIView):
             require_executable(task, request.user)
             if task.required_materials.strip() and not values.get("materials_note", "").strip():
                 raise ValidationError({"materials_note": "请说明已提交的材料或成果位置。"})
-            if task.submissions.filter(review_status=TaskSubmission.Review.WAITING).exists():
+            prior_submissions = task.submissions.order_by("submitted_at", "pk")
+            first_submission = prior_submissions.first()
+            latest_submission = prior_submissions.last()
+            if latest_submission and latest_submission.review_status == TaskSubmission.Review.WAITING:
                 raise ValidationError("已有待验收的完成提交。")
-            self_assigned = task.creator_id == task.assignee_id
+            if first_submission and (
+                latest_submission.review_status != TaskSubmission.Review.RETURNED
+                or first_submission.submitted_by_id != request.user.pk
+            ):
+                raise PermissionDenied("成果被退回后，只能由首次提交的负责人修改并重新提交。")
+            self_assigned = task.creator_id == request.user.pk
             row = TaskSubmission.objects.create(task=task, submitted_by=request.user,
                 completion_note=values["completion_note"], materials_note=values.get("materials_note", ""),
                 review_status=(TaskSubmission.Review.SELF_COMPLETED if self_assigned else TaskSubmission.Review.WAITING))
@@ -564,10 +593,10 @@ class TaskReviewView(BusinessAPIView):
             row.save(update_fields=["review_status", "review_comment", "reviewed_by", "reviewed_at"])
             resolve_task_notifications(task, [TaskNotification.Type.SUBMISSION_RECEIVED], submission=row)
             if row.review_status == TaskSubmission.Review.ACCEPTED:
-                create_task_notification(task, task.assignee, TaskNotification.Type.SUBMISSION_ACCEPTED,
+                create_task_notification(task, row.submitted_by, TaskNotification.Type.SUBMISSION_ACCEPTED,
                                          f"submission:{row.pk}:accepted", submission=row)
             else:
-                create_task_notification(task, task.assignee, TaskNotification.Type.SUBMISSION_RETURNED,
+                create_task_notification(task, row.submitted_by, TaskNotification.Type.SUBMISSION_RETURNED,
                                          f"submission:{row.pk}:returned", submission=row)
             if row.review_status == TaskSubmission.Review.ACCEPTED:
                 task.completion_status = Task.Completion.COMPLETED

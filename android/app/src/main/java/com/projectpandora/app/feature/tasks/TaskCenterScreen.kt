@@ -570,7 +570,8 @@ private fun ApprovalQueueCard(row: JsonObject, inbox: Boolean, onClick: () -> Un
         else -> "待上级审批"
     }
     val creator = row.obj("creator")?.string("display_name").orEmpty()
-    val assignee = row.obj("assignee")?.string("display_name").orEmpty()
+    val assigneeNames = row.array("assignees").map { it.string("display_name") }.filter(String::isNotBlank)
+        .ifEmpty { listOfNotNull(row.obj("assignee")?.string("display_name")?.takeIf(String::isNotBlank)) }
     val approver = row.obj("approver")?.string("display_name").orEmpty()
     Card(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
@@ -585,7 +586,7 @@ private fun ApprovalQueueCard(row: JsonObject, inbox: Boolean, onClick: () -> Un
             }
             HorizontalDivider(color = C.Line)
             TaskMetadata("创建人", creator.ifBlank { "未知" })
-            TaskMetadata("负责人", assignee.ifBlank { "未知" })
+            TaskMetadata("负责人", assigneeNames.joinToString("、").ifBlank { "未知" })
             TaskMetadata(if (inbox) "审批人" else "当前审批人", approver.ifBlank { "未知" })
             TaskMetadata("送审时间", displayTimestamp(row.string("submitted_at")))
             if (!inbox && row.string("approval_status") == "returned") {
@@ -655,7 +656,7 @@ private fun TaskTable(
                     ) {
                         TaskTableCell(row.string("title", "未命名任务"), columns[0].second, emphasized = true)
                         TaskTableCell(row.string("creator_name").ifBlank { "未知" }, columns[1].second)
-                        TaskTableCell(row.string("assignee_name").ifBlank { "未知" }, columns[2].second)
+                        TaskTableCell(row.string("assignee_names").ifBlank { row.string("assignee_name").ifBlank { "未知" } }, columns[2].second)
                         TaskTableCell(row.string("estimated_start_at").takeIf { it.isNotBlank() }?.let(::displayTimestamp) ?: "未设置", columns[3].second)
                         TaskTableCell(row.string("due_at").takeIf { it.isNotBlank() }?.let(::displayTimestamp) ?: "—", columns[4].second)
                         Column(Modifier.width(columns[5].second).padding(horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -726,14 +727,15 @@ private fun TaskForm(api: BusinessApi, existing: JsonObject?, currentUserId: Lon
     var association by remember(existing) { mutableStateOf(existing?.string("association_note") ?: "") }
     var due by remember(existing) { mutableStateOf(existing?.string("due_at") ?: "") }
     var estimatedStart by remember(existing) { mutableStateOf(existing?.string("estimated_start_at") ?: "") }
-    var assignee by remember(existing) { mutableLongStateOf(existing?.obj("assignee")?.long("id") ?: 0L) }
-    var secondaryAssignees by remember(existing) {
-        mutableStateOf(existing?.array("secondary_assignees")?.map { it.long("id") }?.filter { it != assignee }?.toSet().orEmpty())
+    var selectedAssignees by remember(existing) {
+        val current = existing?.array("assignees")?.map { it.long("id") }.orEmpty()
+        val legacy = listOfNotNull(existing?.obj("assignee")?.long("id")) +
+            existing?.array("secondary_assignees")?.map { it.long("id") }.orEmpty()
+        mutableStateOf((current.ifEmpty { legacy }).filter { it > 0 }.toSet())
     }
     var people by remember { mutableStateOf<List<JsonObject>>(emptyList()) }; var tags by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
     var organizationTree by remember { mutableStateOf<JsonObject?>(null) }
     var showAssigneePicker by remember { mutableStateOf(false) }
-    var showSecondaryPicker by remember { mutableStateOf(false) }
     var showTagPicker by remember { mutableStateOf(false) }
     var showEstimatedStartWheel by remember { mutableStateOf(false) }
     var showDueWheel by remember { mutableStateOf(false) }
@@ -751,33 +753,39 @@ private fun TaskForm(api: BusinessApi, existing: JsonObject?, currentUserId: Lon
         OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), label = { Text("标题 *") })
         OutlinedTextField(description, { description = it }, Modifier.fillMaxWidth(), label = { Text("任务说明 *") }, minLines = 3)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedButton(onClick = { showAssigneePicker = true }) { Text("选择主要负责人 *") }
-            val chosen = people.firstOrNull { it.long("id") == assignee } ?: existing?.obj("assignee")
+            OutlinedButton(onClick = { showAssigneePicker = true }) { Text("选择负责人 *") }
+            val selectedNames = selectedAssignees.mapNotNull { id ->
+                val person = people.firstOrNull { it.long("id") == id }
+                    ?: existing?.array("assignees")?.firstOrNull { it.long("id") == id }
+                    ?: existing?.obj("assignee")?.takeIf { it.long("id") == id }
+                    ?: existing?.array("secondary_assignees")?.firstOrNull { it.long("id") == id }
+                person?.let { assigneeOptionLabel(it, currentUserId, currentUserRole) }
+            }
             Text(
-                chosen?.let { assigneeOptionLabel(it, currentUserId, currentUserRole) } ?: "未选择",
-                Modifier.weight(1f).padding(start = 12.dp).testTag("primary_assignee_selection"),
+                selectedNames.joinToString("、").ifBlank { "未选择" },
+                Modifier.weight(1f).padding(start = 12.dp).testTag("assignee_selection"),
             )
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedButton(onClick = { showSecondaryPicker = true }) { Text("选择次要负责人") }
-            Text("可多选", Modifier.padding(start = 10.dp), color = C.Muted, fontSize = 12.sp)
-        }
-        if (secondaryAssignees.isEmpty()) Text("未选择次要负责人", color = C.Muted, fontSize = 13.sp)
+        if (selectedAssignees.isEmpty()) Text("可选择多位负责人", color = C.Muted, fontSize = 13.sp)
         else Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            secondaryAssignees.mapNotNull { id ->
-                (people.firstOrNull { it.long("id") == id } ?: existing?.array("secondary_assignees")?.firstOrNull { it.long("id") == id })?.let { id to it }
+            selectedAssignees.sorted().mapNotNull { id ->
+                val person = people.firstOrNull { it.long("id") == id }
+                    ?: existing?.array("assignees")?.firstOrNull { it.long("id") == id }
+                    ?: existing?.obj("assignee")?.takeIf { it.long("id") == id }
+                    ?: existing?.array("secondary_assignees")?.firstOrNull { it.long("id") == id }
+                person?.let { id to it }
             }.forEach { (id, person) ->
                 Surface(color = C.BluePale, contentColor = C.Ink, shape = RoundedCornerShape(50)) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 12.dp, end = 2.dp)) {
                         Text(assigneeOptionLabel(person, currentUserId, currentUserRole), fontSize = 13.sp)
                         IconButton(
-                            onClick = { secondaryAssignees = secondaryAssignees - id },
-                            modifier = Modifier.size(32.dp).testTag("remove_secondary_assignee_$id")
-                                .semantics { contentDescription = "移除次要负责人${person.string("display_name")}" },
+                            onClick = { selectedAssignees = selectedAssignees - id },
+                            modifier = Modifier.size(32.dp).testTag("remove_assignee_$id")
+                                .semantics { contentDescription = "移除负责人${person.string("display_name")}" },
                         ) { Text("×", color = C.Muted, fontSize = 18.sp, fontWeight = FontWeight.Medium) }
                     }
                 }
@@ -800,29 +808,20 @@ private fun TaskForm(api: BusinessApi, existing: JsonObject?, currentUserId: Lon
             TagChipList(selectedTags, emptyText = "未选择")
         }
         if (error.isNotEmpty()) Note(error)
-        PrimaryButton("保存", { if (title.isBlank() || description.isBlank() || due.isBlank() || assignee == 0L) error = "请填写标题、说明、主要负责人和截止时间。" else if (assignee in secondaryAssignees || secondaryAssignees.size != secondaryAssignees.distinct().size) error = "主要负责人不能同时作为次要负责人。" else if (estimatedStart.isNotBlank() && parseTaskDateTime(estimatedStart).timeInMillis > parseTaskDateTime(due).timeInMillis) error = "预计开始时间不能晚于截止时间。" else scope.launch {
-            busy = true; try { val body = json { addProperty("title", title.trim()); addProperty("description", description.trim()); addProperty("assignee_id", assignee); add("secondary_assignee_ids", ids(secondaryAssignees.toList())); if (estimatedStart.isBlank()) add("estimated_start_at", JsonNull.INSTANCE) else addProperty("estimated_start_at", estimatedStart.trim()); addProperty("due_at", due.trim()); addProperty("required_materials", materials); addProperty("association_note", association); add("tag_ids", ids(selectedTags.map { it.long("id") })) }; if (existing == null) api.post(ROOT + "tasks/", body) else api.patch(ROOT + "tasks/${existing.long("id")}/", body); onSaved() } catch (e: Exception) { error = e.businessMessage() } finally { busy = false }
+        PrimaryButton("保存", { if (title.isBlank() || description.isBlank() || due.isBlank() || selectedAssignees.isEmpty()) error = "请填写标题、说明、至少一位负责人和截止时间。" else if (estimatedStart.isNotBlank() && parseTaskDateTime(estimatedStart).timeInMillis > parseTaskDateTime(due).timeInMillis) error = "预计开始时间不能晚于截止时间。" else scope.launch {
+            busy = true; try { val body = json { addProperty("title", title.trim()); addProperty("description", description.trim()); add("assignee_ids", ids(selectedAssignees.toList())); if (estimatedStart.isBlank()) add("estimated_start_at", JsonNull.INSTANCE) else addProperty("estimated_start_at", estimatedStart.trim()); addProperty("due_at", due.trim()); addProperty("required_materials", materials); addProperty("association_note", association); add("tag_ids", ids(selectedTags.map { it.long("id") })) }; if (existing == null) api.post(ROOT + "tasks/", body) else api.patch(ROOT + "tasks/${existing.long("id")}/", body); onSaved() } catch (e: Exception) { error = e.businessMessage() } finally { busy = false }
         } }, enabled = !busy)
     }
     if (showAssigneePicker) {
         AssigneePickerDialog(
-            title = "选择主要负责人", people = people, organizationTree = organizationTree,
+            title = "选择负责人", people = people, organizationTree = organizationTree,
             currentUserId = currentUserId, currentUserRole = currentUserRole,
-            selectedIds = setOf(assignee).filter { it > 0 }.toSet(), multiple = false,
-            excludedIds = secondaryAssignees,
+            selectedIds = selectedAssignees, multiple = true,
+            excludedIds = emptySet(),
             showClearAction = true,
             onDismiss = { showAssigneePicker = false },
-            onConfirm = { selected -> assignee = selected.firstOrNull() ?: 0L; showAssigneePicker = false },
-            onClear = { assignee = 0L; showAssigneePicker = false },
-        )
-    }
-    if (showSecondaryPicker) {
-        AssigneePickerDialog(
-            title = "选择次要负责人", people = people, organizationTree = organizationTree,
-            currentUserId = currentUserId, currentUserRole = currentUserRole,
-            selectedIds = secondaryAssignees, multiple = true, excludedIds = setOf(assignee),
-            onDismiss = { showSecondaryPicker = false },
-            onConfirm = { selected -> secondaryAssignees = selected - assignee; showSecondaryPicker = false },
+            onConfirm = { selected -> selectedAssignees = selected; showAssigneePicker = false },
+            onClear = { selectedAssignees = emptySet(); showAssigneePicker = false },
         )
     }
     if (showTagPicker) {
@@ -990,12 +989,22 @@ private fun TaskDetail(api: BusinessApi, task: JsonObject?, history: List<JsonOb
     val scope = rememberCoroutineScope(); var operation by remember { mutableStateOf("") }; var message by remember { mutableStateOf("") }; var materials by remember { mutableStateOf("") }; var actionError by remember { mutableStateOf("") }; var running by remember { mutableStateOf(false) }
     val id = task?.long("id") ?: 0L
     val creator = me != 0L && task?.obj("creator")?.long("id") == me
-    val primaryAssignee = me != 0L && task?.obj("assignee")?.long("id") == me
-    val secondaryAssignee = me != 0L && task?.array("secondary_assignees")?.any { it.long("id") == me } == true
-    val assignee = primaryAssignee || secondaryAssignee
+    val assigneeIds = task?.array("assignees")?.map { it.long("id") }?.toSet()
+        ?.takeIf { it.isNotEmpty() }
+        ?: buildSet {
+            task?.obj("assignee")?.long("id")?.takeIf { it > 0 }?.let(::add)
+            task?.array("secondary_assignees")?.map { it.long("id") }?.forEach(::add)
+        }
+    val assignee = me != 0L && me in assigneeIds
     val active = task?.string("lifecycle_status") == "active" && task.string("completion_status") == "unfinished"
     val approved = task?.string("approval_status") == "approved"
-    val submission = task?.array("submissions")?.lastOrNull { it.string("review_status") == "waiting" }
+    val submissions = task?.array("submissions").orEmpty()
+    val firstSubmitterId = submissions.firstOrNull()?.obj("submitted_by")?.long("id")
+    val latestSubmission = submissions.lastOrNull()
+    val submission = latestSubmission?.takeIf { it.string("review_status") == "waiting" }
+    val returnedSubmission = latestSubmission?.takeIf { it.string("review_status") == "returned" }
+    val canSubmit = assignee && (submissions.isEmpty() ||
+        (returnedSubmission != null && firstSubmitterId == me))
     fun action(path: String, body: JsonObject = JsonObject()) { scope.launch { running = true; try { if (path == "resubmit/") api.postEmpty(ROOT + "tasks/$id/$path") else api.post(ROOT + "tasks/$id/$path", body); operation = ""; message = ""; materials = ""; if (path == "approval/" && body.string("decision") == "returned") onApprovalReturned() else onRefresh() } catch (e: Exception) { actionError = e.businessMessage() } finally { running = false } } }
     PageColumn {
         BackButton(onBack); PageTitle("任务详情", small = true)
@@ -1015,9 +1024,12 @@ private fun TaskDetail(api: BusinessApi, task: JsonObject?, history: List<JsonOb
                 Text(t.string("description"), color = C.Ink, lineHeight = 22.sp)
                 HorizontalDivider(color = C.Line)
                 TaskMetadata("创建人", t.obj("creator")?.string("display_name") ?: "未知")
-                TaskMetadata("主要负责人", t.obj("assignee")?.string("display_name") ?: "未知")
-                val secondaryNames = t.array("secondary_assignees").map { it.string("display_name") }.filter(String::isNotBlank)
-                if (secondaryNames.isNotEmpty()) TaskMetadata("次要负责人", secondaryNames.joinToString("、"))
+                val assigneeNames = t.array("assignees").map { it.string("display_name") }.filter(String::isNotBlank)
+                    .ifEmpty {
+                        listOfNotNull(t.obj("assignee")?.string("display_name")?.takeIf(String::isNotBlank)) +
+                            t.array("secondary_assignees").map { it.string("display_name") }.filter(String::isNotBlank)
+                    }
+                TaskMetadata("负责人", assigneeNames.joinToString("、").ifBlank { "未知" })
                 if (t.string("estimated_start_at").isNotBlank()) TaskMetadata("预计开始时间", displayTimestamp(t.string("estimated_start_at")))
                 TaskMetadata("截止时间", displayTimestamp(t.string("due_at")))
                 if (t.string("required_materials").isNotBlank()) TaskMetadata("预期提交材料", t.string("required_materials"))
@@ -1099,12 +1111,22 @@ private fun TaskDetail(api: BusinessApi, task: JsonObject?, history: List<JsonOb
                     }
                 if (assignee && approved) {
                     OutlinedButton(onClick = { operation = "update" }, modifier = Modifier.fillMaxWidth()) { Text("追加执行进展") }
-                    if (primaryAssignee) {
-                        if (submission == null) Button(onClick = { operation = "submit" }, modifier = Modifier.fillMaxWidth()) { Text("提交完成结果") }
-                        else Note("完成结果已提交，等待派发者验收。", background = C.BluePale, color = C.Blue)
-                    } else Note("次要负责人可以更新进展，完成结果由主要负责人提交。", background = C.BluePale, color = C.Blue)
+                    if (canSubmit) {
+                        Button(onClick = {
+                            message = returnedSubmission?.string("completion_note").orEmpty()
+                            materials = returnedSubmission?.string("materials_note").orEmpty()
+                            operation = "submit"
+                        }, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (submissions.isEmpty()) "提交完成结果" else "修改并重新提交")
+                        }
+                    } else if (submission != null) {
+                        Note("完成结果已由 ${submission.obj("submitted_by")?.string("display_name") ?: "负责人"} 提交，等待创建人验收。", background = C.BluePale, color = C.Blue)
+                    } else if (returnedSubmission != null) {
+                        Note("成果已退回，只能由首次提交人修改并重新提交。", background = C.ErrorPale, color = C.Error)
+                    }
                 }
-                    if (creator && approved && submission != null && !primaryAssignee) {
+                    if (creator && approved && submission != null &&
+                        submission.obj("submitted_by")?.long("id") != me) {
                         Button(onClick = { action("submissions/${submission.long("id")}/review/", json { addProperty("decision", "accepted"); addProperty("comment", "") }) }, modifier = Modifier.fillMaxWidth()) { Text("验收通过") }
                         OutlinedButton(onClick = { operation = "review-return" }, modifier = Modifier.fillMaxWidth()) { Text("退回并填写原因") }
                     }
@@ -1160,8 +1182,8 @@ private fun changeTypeLabel(value: String): String = when (value) {
 private fun formatTaskChanges(changes: JsonObject?): String {
     if (changes == null || changes.entrySet().isEmpty()) return "没有记录字段变更。"
     val labels = mapOf(
-        "title" to "标题", "description" to "任务详情", "assignee_id" to "负责人",
-        "secondary_assignee_ids" to "次要负责人",
+        "title" to "标题", "description" to "任务详情", "assignee_ids" to "负责人",
+        "assignee_id" to "负责人", "secondary_assignee_ids" to "负责人",
         "estimated_start_at" to "预计开始时间", "due_at" to "截止时间", "required_materials" to "预期提交材料",
         "association_note" to "关联说明", "tag_ids" to "关联标签",
     )
@@ -1176,6 +1198,7 @@ private fun formatTaskChanges(changes: JsonObject?): String {
 private fun formatTaskChangeValue(field: String, value: JsonElement?): String =
     when (field) {
         "tag_ids" -> formatTagSnapshots(value)
+        "assignee_ids" -> formatPeopleSnapshots(value)
         "assignee_id" -> formatPersonSnapshot(value)
         "secondary_assignee_ids" -> formatPeopleSnapshots(value)
         else -> formatJsonValue(value)
