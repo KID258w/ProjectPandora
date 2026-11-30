@@ -50,14 +50,17 @@ jobs:
         run: |
           echo "ANDROID_HOME=$ANDROID_HOME"
           echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
-          ls "$ANDROID_HOME/platforms" 2>/dev/null || echo "（platforms 目录为空）"
+          ls -1 "$ANDROID_HOME/platforms" 2>/dev/null || echo "（platforms 目录为空）"
 
       # compileSdk 较高时 runner 可能未预装对应 platform，这里按需补齐并接受许可
       - name: 补齐所需 Android 平台
         working-directory: android
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          SDKMANAGER=$(ls "$SDK_ROOT"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1 || true)
+          SDKMANAGER=""
+          for candidate in "$SDK_ROOT"/cmdline-tools/*/bin/sdkmanager; do
+            if [ -x "$candidate" ]; then SDKMANAGER="$candidate"; break; fi
+          done
           if [ -z "$SDKMANAGER" ]; then
             echo "未找到 sdkmanager，跳过（依赖 runner 预装环境）"
             exit 0
