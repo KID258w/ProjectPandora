@@ -44,8 +44,34 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: 准备 Android SDK
-        uses: android-actions/setup-android@v3
+      # 不使用 android-actions/setup-android：它会尝试安装已废弃的 "tools" 包而失败。
+      # ubuntu-latest runner 已预装 Android SDK，并设置了 ANDROID_HOME/ANDROID_SDK_ROOT。
+      - name: 检查预装的 Android SDK
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+          ls "$ANDROID_HOME/platforms" 2>/dev/null || echo "（platforms 目录为空）"
+
+      # compileSdk 较高时 runner 可能未预装对应 platform，这里按需补齐并接受许可
+      - name: 补齐所需 Android 平台
+        working-directory: android
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER=$(ls "$SDK_ROOT"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1 || true)
+          if [ -z "$SDKMANAGER" ]; then
+            echo "未找到 sdkmanager，跳过（依赖 runner 预装环境）"
+            exit 0
+          fi
+          TARGET=$(grep -oE 'release\([0-9]+\)' app/build.gradle.kts | grep -oE '[0-9]+' | head -1 || true)
+          if [ -z "$TARGET" ]; then
+            echo "未从 app/build.gradle.kts 解析到 compileSdk，跳过"
+            exit 0
+          fi
+          echo "compileSdk = $TARGET"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-$TARGET" "build-tools;$TARGET.0.0" > /dev/null 2>&1 \
+            || "$SDKMANAGER" "platforms;android-$TARGET" > /dev/null 2>&1 \
+            || echo "::warning::未能自动安装 platform android-$TARGET，构建将以预装环境继续"
 
       - name: 配置 Gradle 缓存
         uses: gradle/actions/setup-gradle@v4
