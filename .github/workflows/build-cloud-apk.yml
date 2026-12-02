@@ -1,0 +1,149 @@
+name: Build Cloud APK
+
+# 手动触发的「打包分发」流水线：在 GitHub 的机器上构建一个能连生产后端的 Android 安装包。
+# 用途：
+#   1) 组员/评审不需要本地安装 Android Studio 与 SDK，直接下载现成 APK；
+#   2) 后端地址写在参数里，避免手动构建时忘记传 -PpandoraApiBaseUrl 打出连 127.0.0.1 的废包；
+#   3) 产物名带 commit SHA，便于追溯"这个包对应哪次提交"。
+#
+# 使用：Actions → Build Cloud APK → Run workflow → 选择分支 → Run
+# 产物：页面底部 Artifacts → pandora-apk-cloud-<sha>（内含 app-debug.apk）
+#
+# 注意：本工作流只产出 Debug 包（未签名发布），不负责签名、Release 与上架。
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_base_url:
+        description: 'App 使用的后端地址（https，必须以 / 结尾）'
+        required: true
+        default: 'https://pandora.xinphotoshare.click/'
+
+concurrency:
+  group: build-cloud-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    name: 构建云端版 APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      API_BASE_URL: ${{ inputs.api_base_url }}
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      # 不使用 android-actions/setup-android：它会尝试安装已废弃的 "tools" 包而失败。
+      # ubuntu-latest runner 已预装 Android SDK，并设置了 ANDROID_HOME/ANDROID_SDK_ROOT。
+      - name: 检查预装的 Android SDK
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+          ls -1 "$ANDROID_HOME/platforms" 2>/dev/null || echo "（platforms 目录为空）"
+
+      # compileSdk 较高时 runner 可能未预装对应 platform，这里按需补齐并接受许可
+      - name: 补齐所需 Android 平台
+        working-directory: android
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER=""
+          for candidate in "$SDK_ROOT"/cmdline-tools/*/bin/sdkmanager; do
+            if [ -x "$candidate" ]; then SDKMANAGER="$candidate"; break; fi
+          done
+          if [ -z "$SDKMANAGER" ]; then
+            echo "未找到 sdkmanager，跳过（依赖 runner 预装环境）"
+            exit 0
+          fi
+          TARGET=$(grep -oE 'release\([0-9]+\)' app/build.gradle.kts | grep -oE '[0-9]+' | head -1 || true)
+          if [ -z "$TARGET" ]; then
+            echo "未从 app/build.gradle.kts 解析到 compileSdk，跳过"
+            exit 0
+          fi
+          echo "compileSdk = $TARGET"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-$TARGET" "build-tools;$TARGET.0.0" > /dev/null 2>&1 \
+            || "$SDKMANAGER" "platforms;android-$TARGET" > /dev/null 2>&1 \
+            || echo "::warning::未能自动安装 platform android-$TARGET，构建将以预装环境继续"
+
+      - name: 配置 Gradle 缓存
+        uses: gradle/actions/setup-gradle@v4
+
+      # Retrofit 要求 baseUrl 以 / 结尾，否则 App 启动即崩，这里提前拦下来
+      - name: 校验后端地址
+        run: |
+          case "$API_BASE_URL" in
+            https://*/) echo "后端地址：$API_BASE_URL" ;;
+            *)
+              echo "::error::api_base_url 必须是 https 开头并以 / 结尾，当前为：$API_BASE_URL"
+              exit 1
+              ;;
+          esac
+
+      # 仓库里 gradlew 没有可执行位，Linux runner 上必须补
+      - name: 修正 gradlew 执行权限
+        working-directory: android
+        run: chmod +x gradlew
+
+      - name: 构建 Debug APK
+        working-directory: android
+        run: ./gradlew assembleDebug --no-daemon "-PpandoraApiBaseUrl=$API_BASE_URL"
+
+      - name: 校验 APK 内的后端地址
+        run: |
+          python3 - <<'PY'
+          import glob
+          import sys
+          import zipfile
+
+          apks = glob.glob('android/app/build/outputs/apk/debug/*.apk')
+          if not apks:
+              sys.exit('未找到 APK 产物')
+          apk = apks[0]
+          with zipfile.ZipFile(apk) as archive:
+              dex = b''.join(
+                  archive.read(name) for name in archive.namelist() if name.endswith('.dex')
+              )
+          cloud = b'pandora.xinphotoshare.click' in dex
+          local = b'127.0.0.1:8000' in dex
+          print(f'APK: {apk}')
+          print(f'包含云端地址: {cloud}')
+          print(f'包含本地地址 127.0.0.1:8000: {local}')
+          if not cloud or local:
+              sys.exit('APK 内的后端地址不符合预期，请检查构建参数')
+          PY
+
+      - name: 上传 APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: pandora-apk-cloud-${{ github.sha }}
+          path: android/app/build/outputs/apk/debug/*.apk
+          retention-days: 14
+
+      - name: 结果摘要
+        if: always()
+        run: |
+          {
+            echo "## 云端版 APK 构建结果"
+            echo ""
+            echo "| 项 | 值 |"
+            echo "| --- | --- |"
+            echo "| 分支 | \`${{ github.ref_name }}\` |"
+            echo "| 提交 | \`${{ github.sha }}\` |"
+            echo "| 后端地址 | \`$API_BASE_URL\` |"
+            echo ""
+            echo "**下载**：本页底部 **Artifacts** → \`pandora-apk-cloud-${{ github.sha }}\`"
+            echo ""
+            echo "**安装**：手机允许「未知来源」后安装其中的 \`app-debug.apk\`。"
+            echo "登录需使用管理端录入的业务账号（手机号 + 初始密码）。"
+          } >> "$GITHUB_STEP_SUMMARY"
