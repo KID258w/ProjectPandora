@@ -1,5 +1,6 @@
 <script setup>
 import { computed, h, onMounted, reactive, ref } from 'vue'
+import axios from 'axios'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { adminApi, fetchAllPages, getApiErrorMessage, unwrapResponse } from '../services/http'
 import { showOperationError } from '../services/feedback'
@@ -15,7 +16,18 @@ const detailVisible = ref(false)
 const editingId = ref(null)
 const selectedItem = ref(null)
 const editorRef = ref()
+const formAttachments = ref([])
+const pendingUploadFiles = ref([])
+const uploadedFileIds = ref(new Map())
 const form = reactive({ title: '', summary: '', body: '' })
+const attachmentMimeByExtension = {
+  pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', txt: 'text/plain',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+}
+const maxAttachmentBytes = 10 * 1024 * 1024
 const rules = {
   title: [{ required: true, message: '请输入事项标题', trigger: 'blur' }, { max: 200, message: '标题不能超过 200 个字符', trigger: 'blur' }],
   summary: [{ required: true, message: '请输入事项摘要', trigger: 'blur' }, { max: 300, message: '摘要不能超过 300 个字符', trigger: 'blur' }],
@@ -56,6 +68,9 @@ async function loadItems() {
 function clearForm() {
   Object.assign(form, { title: '', summary: '', body: '' })
   editingId.value = null
+  formAttachments.value = []
+  pendingUploadFiles.value = []
+  uploadedFileIds.value = new Map()
   editorRef.value?.clearValidate()
 }
 
@@ -70,6 +85,9 @@ async function openEdit(row) {
     selectedItem.value = detail
     Object.assign(form, { title: detail.title, summary: detail.summary, body: detail.body })
     editingId.value = detail.id
+    formAttachments.value = detail.attachments ?? []
+    pendingUploadFiles.value = []
+    uploadedFileIds.value = new Map()
     editorVisible.value = true
   } catch (error) {
     ElMessage.error(getApiErrorMessage(error))
@@ -82,7 +100,31 @@ async function saveDraft() {
   const isEditing = Boolean(editingId.value)
   saving.value = true
   try {
-    const payload = { title: form.title.trim(), summary: form.summary.trim(), body: form.body.trim() }
+    const newAttachmentIds = []
+    for (const uploadFile of pendingUploadFiles.value) {
+      const cached = uploadedFileIds.value.get(uploadFile.uid)
+      if (cached) {
+        newAttachmentIds.push(cached)
+        continue
+      }
+      const file = uploadFile.raw
+      if (!file) throw new Error(`无法读取文件：${uploadFile.name}`)
+      const mimeType = attachmentMime(file)
+      const intent = unwrapResponse(await adminApi.createAttachmentUploadIntent({
+        purpose: 'company_item',
+        original_name: file.name,
+        mime_type: mimeType,
+        size_bytes: file.size,
+      }))
+      await axios.put(intent.upload_url, file, { headers: intent.headers })
+      await adminApi.completeAttachmentUpload(intent.attachment_id)
+      uploadedFileIds.value = new Map(uploadedFileIds.value).set(uploadFile.uid, intent.attachment_id)
+      newAttachmentIds.push(intent.attachment_id)
+    }
+    const payload = {
+      title: form.title.trim(), summary: form.summary.trim(), body: form.body.trim(),
+      attachment_ids: [...formAttachments.value.map((attachment) => attachment.id), ...newAttachmentIds],
+    }
     const response = editingId.value
       ? await adminApi.updateCompanyItem(editingId.value, payload)
       : await adminApi.createCompanyItem(payload)
@@ -96,6 +138,59 @@ async function saveDraft() {
   } finally {
     saving.value = false
   }
+}
+
+function attachmentMime(uploadFile) {
+  const raw = uploadFile.raw ?? uploadFile
+  const extension = raw.name?.split('.').pop()?.toLowerCase()
+  return attachmentMimeByExtension[extension] || raw.type || 'application/octet-stream'
+}
+
+function handleAttachmentChange(_uploadFile, uploadFiles) {
+  const remaining = Math.max(0, 10 - formAttachments.value.length)
+  const accepted = []
+  for (const uploadFile of uploadFiles) {
+    const file = uploadFile.raw
+    if (!file) continue
+    const extension = file.name.split('.').pop()?.toLowerCase()
+    if (!attachmentMimeByExtension[extension]) {
+      ElMessage.warning(`${file.name} 的文件类型不支持`)
+      continue
+    }
+    if (file.size > maxAttachmentBytes) {
+      ElMessage.warning(`${file.name} 超过 10 MiB`)
+      continue
+    }
+    if (accepted.length >= remaining) {
+      ElMessage.warning('一个附件组最多添加 10 个文件')
+      break
+    }
+    accepted.push(uploadFile)
+  }
+  pendingUploadFiles.value = accepted
+}
+
+function removeExistingAttachment(attachmentId) {
+  formAttachments.value = formAttachments.value.filter((attachment) => attachment.id !== attachmentId)
+}
+
+async function downloadAttachment(attachment) {
+  try {
+    const result = unwrapResponse(await adminApi.attachmentDownloadUrl(attachment.id))
+    window.location.assign(result.url)
+  } catch (error) {
+    ElMessage.error(getApiErrorMessage(error))
+  }
+}
+
+function attachmentTypeLabel(name) {
+  return name?.split('.').pop()?.toUpperCase().slice(0, 4) || 'FILE'
+}
+
+function formatAttachmentSize(size) {
+  if (size >= 1024 * 1024) return `${(size / (1024 * 1024)).toFixed(1)} MiB`
+  if (size >= 1024) return `${Math.round(size / 1024)} KiB`
+  return `${size} B`
 }
 
 async function publish(row) {
@@ -299,6 +394,27 @@ onMounted(loadItems)
       <el-form-item label="事项标题" prop="title"><el-input v-model="form.title" maxlength="200" show-word-limit placeholder="输入清晰、简短的标题" /></el-form-item>
       <el-form-item label="内容摘要" prop="summary"><el-input v-model="form.summary" type="textarea" :rows="2" maxlength="300" show-word-limit placeholder="用于列表和首页卡片展示" /></el-form-item>
       <el-form-item label="事项正文" prop="body"><el-input v-model="form.body" type="textarea" :rows="9" placeholder="填写事项背景、安排或说明" /></el-form-item>
+      <el-form-item label="附件（选填）">
+        <div class="item-attachment-editor">
+          <div v-for="attachment in formAttachments" :key="`saved-${attachment.id}`" class="item-attachment-row">
+            <span class="item-attachment-type">{{ attachmentTypeLabel(attachment.original_name) }}</span>
+            <span class="item-attachment-name">{{ attachment.original_name }} <small>{{ formatAttachmentSize(attachment.size_bytes) }}</small></span>
+            <el-button link type="danger" @click="removeExistingAttachment(attachment.id)">移除</el-button>
+          </div>
+          <el-upload
+            :file-list="pendingUploadFiles"
+            :auto-upload="false"
+            :multiple="true"
+            :disabled="formAttachments.length + pendingUploadFiles.length >= 10"
+            accept=".pdf,.png,.jpg,.jpeg,.txt,.doc,.docx,.xls,.xlsx"
+            :on-change="handleAttachmentChange"
+            :on-remove="(_file, fileList) => { pendingUploadFiles = fileList }"
+          >
+            <el-button :disabled="formAttachments.length + pendingUploadFiles.length >= 10">选择文件</el-button>
+            <template #tip><div class="el-upload__tip">支持 PDF、PNG、JPEG、TXT、DOC、DOCX、XLS、XLSX；每个不超过 10 MiB，共最多 10 个。</div></template>
+          </el-upload>
+        </div>
+      </el-form-item>
     </el-form>
     <template #footer><el-button @click="editorVisible = false">取消</el-button><el-button type="primary" :loading="saving" @click="saveDraft">{{ editingId ? '保存修改' : '保存草稿' }}</el-button></template>
   </el-dialog>
@@ -307,6 +423,14 @@ onMounted(loadItems)
     <div v-if="selectedItem" class="item-detail">
       <div class="item-detail-meta"><el-tag :type="statusMap[selectedItem.status]?.type || 'info'">{{ statusMap[selectedItem.status]?.label || selectedItem.status }}</el-tag><span v-if="selectedItem.status === 'published'">展示顺序 {{ publishedSequence(selectedItem) }}</span><span v-if="selectedItem.published_at">发布于 {{ formatDate(selectedItem.published_at) }}</span></div>
       <h3>{{ selectedItem.summary }}</h3><p class="item-detail-body">{{ selectedItem.body }}</p>
+      <div v-if="selectedItem.attachments?.length" class="item-attachment-list">
+        <strong>附件</strong>
+        <div v-for="attachment in selectedItem.attachments" :key="attachment.id" class="item-attachment-row">
+          <span class="item-attachment-type">{{ attachmentTypeLabel(attachment.original_name) }}</span>
+          <span class="item-attachment-name">{{ attachment.original_name }} <small>{{ formatAttachmentSize(attachment.size_bytes) }}</small></span>
+          <el-button link type="primary" @click="downloadAttachment(attachment)">下载</el-button>
+        </div>
+      </div>
       <div v-if="selectedItem.offline_reason" class="offline-reason"><strong>下线原因：</strong>{{ selectedItem.offline_reason }}</div>
     </div>
     <template #footer><el-button @click="detailVisible = false">关闭</el-button><el-button type="primary" @click="detailVisible = false; openEdit(selectedItem)">编辑</el-button></template>
@@ -334,6 +458,13 @@ onMounted(loadItems)
 .item-detail-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; color: #8a94a7; font-size: 12px; }
 .item-detail h3 { margin: 20px 0 10px; color: #455269; font-size: 14px; font-weight: 600; line-height: 1.6; }
 .item-detail-body { margin: 0; color: #37445b; font-size: 14px; line-height: 1.85; white-space: pre-wrap; overflow-wrap: anywhere; }
+.item-attachment-editor, .item-attachment-list { display: grid; width: 100%; gap: 8px; }
+.item-attachment-list { margin-top: 18px; }
+.item-attachment-list > strong { color: #455269; font-size: 13px; }
+.item-attachment-row { display: flex; align-items: center; gap: 9px; min-width: 0; padding: 7px 9px; border: 1px solid #edf0f5; border-radius: 8px; background: #f8f9fc; }
+.item-attachment-type { display: inline-grid; min-width: 36px; height: 28px; place-items: center; border-radius: 6px; background: #fff1e3; color: #45628d; font-size: 9px; font-weight: 700; }
+.item-attachment-name { flex: 1; min-width: 0; overflow-wrap: anywhere; color: #344158; font-size: 12px; }
+.item-attachment-name small { margin-left: 5px; color: #8a94a7; white-space: nowrap; }
 .offline-reason { margin-top: 18px; padding: 12px; border-radius: 8px; background: #fff8ed; color: #7d6543; font-size: 13px; }
 .mobile-preview-shell { max-width: 350px; margin: 0 auto; overflow: hidden; border: 7px solid #202a3b; border-radius: 28px; background: #f4f6fa; box-shadow: 0 12px 28px #1d29401a; }
 .mobile-preview-status { display: flex; justify-content: space-between; padding: 12px 20px 8px; color: #263249; font-size: 10px; font-weight: 700; }

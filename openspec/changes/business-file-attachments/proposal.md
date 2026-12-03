@@ -25,6 +25,18 @@ Pandora has COS credentials, the SDK dependency, and a working bucket, but no bu
 ## Impact
 
 - Requirements: `docs/requirements/01-task-creation-and-acceptance.md`, `02-home-four-panels.md`, and `05-web-admin-console.md`.
-- Backend: shared COS storage service, attachment metadata and typed business associations, new signed URL APIs, task/company-item serializers and authorization, cleanup and deletion retries. The existing local company-item multipart endpoint/model must be inspected and retired or migrated safely.
+- Backend: shared COS storage service, attachment metadata and typed business associations, new signed URL APIs, task/company-item serializers and authorization, cleanup and deletion retries. Retire the local company-item multipart routes while retaining the old model only as a safe migration source.
 - Clients: Web company-item create/edit; Android company-item expansion/download; Android task create/edit, submission, and task detail.
 - GitHub Issue publication is intentionally deferred per the product owner's project workflow; no issue number is assumed by this proposal.
+
+## Migration and rollout
+
+The local SQLite inventory has no old company-item attachment rows, and `backend/media/` is absent. Production data is not available for inspection; therefore the legacy model remains temporarily. `migrate_legacy_company_item_attachments` copies any server rows and files to COS, verifies each object, and creates typed links. Deployment backs up the database and media directory, runs this migration, and removes local copies only after the new service passes its health check. The command can be safely retried after a partial deployment.
+
+Configure production COS variables in the secure deployment environment before using signed URLs. Roll out the database schema and backend before using updated Web/Android clients. Keep CORS scoped to known Web origins and methods; deletion remains backend-mediated. Schedule `cleanup_business_attachments` to remove expired unlinked objects and retry queued deletions.
+
+## Open questions before production use
+
+- Confirm the production bucket remains private and that its CAM policy and CORS origins match the server and Web domain.
+- Confirm the production legacy-row migration result from the deployment log; the local inventory is empty, but production has not been inspected.
+- Exercise signed upload, completion, download, and cleanup against production credentials before broad employee rollout.

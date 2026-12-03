@@ -78,7 +78,8 @@ App 可分别提交或同时提交个人资料字段。一次请求含多个字�
 | App 任务通知和人员选择 | `GET /api/v1/app/notifications/`、`GET /api/v1/app/notifications/unread-count/`、`POST /api/v1/app/notifications/mark-read/`、`GET /api/v1/app/organization/assignable-users/`、`GET /api/v1/app/organization/visible-subordinates/` |
 | App 工作视图 | `GET /api/v1/app/work-views/month/`、`GET /api/v1/app/work-views/week/`、`GET /api/v1/app/work-views/day/` |
 | App 每日事项（Issue #8） | `GET, POST /api/v1/app/personal-items/`、`GET, PATCH, DELETE /api/v1/app/personal-items/{id}/`、`POST /api/v1/app/personal-items/{id}/move/` |
-| 公司重要事项管理（管理端） | `GET, POST /api/v1/admin/company-items/`、`GET, PATCH /api/v1/admin/company-items/{id}/`、`POST .../publish/`、`POST .../offline/`、`PUT .../order/`、`POST .../attachments/`、`DELETE .../attachments/{attachment_id}/` |
+| 公司重要事项管理（管理端） | `GET, POST /api/v1/admin/company-items/`、`GET, PATCH /api/v1/admin/company-items/{id}/`、`POST .../publish/`、`POST .../offline/`、`PUT .../order/` |
+| COS 业务附件（管理员 / App） | `POST /api/v1/{admin|app}/attachments/upload-intents/`、`POST /api/v1/{admin|app}/attachments/{id}/complete/`、`GET /api/v1/{admin|app}/attachments/{id}/download-url/` |
 | App 首页数据与公司事项 | `GET /api/v1/app/home/`、`GET /api/v1/app/company-items/`、`GET /api/v1/app/company-items/{id}/`、`GET /api/v1/app/home/company-top-tasks/`、`GET, PUT /api/v1/app/home/personal-focus/`、`GET .../personal-focus/candidates/` |
 | OpenAPI Schema / Swagger UI / ReDoc | `/api/schema/`、`/api/docs/`、`/api/redoc/` |
 
@@ -88,14 +89,14 @@ Issue #8 已实现路由：`GET, POST /api/v1/app/personal-items/`、`GET, PATCH
 
 需求 09 的每日事项接口与首页内嵌月历已由 Issue #8 实现。月历由每日事项日期范围接口读取；`GET /api/v1/app/home/` 中保留的 `personal_daily_items` 是兼容摘要，不是首页完整月历的数据源。每日事项替代首页旧个人重点面板的数据用途，但不复用旧表，也不自动迁移旧个人重点数据。
 
-现状（Issue #22）：管理端 `POST /api/v1/admin/company-items/{id}/attachments/` 使用 `multipart/form-data`，文件写入本地 `MEDIA_ROOT`；删除接口会删除本地文件。大小默认 10 MiB，类型白名单为 PDF、PNG/JPEG、纯文本、Word、Excel，可由环境变量覆盖。该接口目前没有 Web 表单入口，App 公司事项详情也不返回附件元数据。此为既有本地存储实现，不代表 COS 业务附件已接入；新附件流程的建议接口见“COS 业务附件（规划，尚未实现）”。
+公司事项旧版本地 multipart 上传/删除路由已退役。`content_company_item_attachment` 模型暂时保留给 `migrate_legacy_company_item_attachments` 读取旧记录；新 API 只读写 `attachments_businessattachment` 和三类业务关联表。服务器若有旧附件，需在切换前后按[对象存储接入指南](cos-storage-prerequisites.md)完成数据迁移。
 
 | App 组织关系 | `GET /api/v1/app/organization/tree/`、`GET /api/v1/app/organization/members/{id}/`、`GET /api/v1/app/organization/members/{id}/avatar/` |
 | OpenAPI Schema / Swagger UI / ReDoc | `/api/schema/`、`/api/docs/`、`/api/redoc/` |
 
 下文 `/api/v1/...` 中 Issue #6 的认证、me、部门/团队/用户列表与创建已实现；Issue #15 的部门/团队详情与启停、员工筛选与身份/组织调整、管理概况、Web 管理员操作审计及 App 个人资料、头像和密码已实现（契约见 2.1）；Issue #20 的日志和标签接口及 Issue #21 的任务、审批、通知接口已实现；Issue #30 的员工 App 操作审计已实现（见 2.2）。其余未标注已实现的接口不代表已上线。
 
-COS 前置状态（2026-12-03）：桶、子账号策略、本地凭据、Python SDK 依赖和 Web CORS 规则均已准备；凭据已通过 PUT、HEAD、GET 连通性验证。业务附件范围已在[需求 01](../requirements/01-task-creation-and-acceptance.md)、[需求 02](../requirements/02-home-four-panels.md)、[需求 05](../requirements/05-web-admin-console.md)及[`business-file-attachments` OpenSpec change](../../openspec/changes/business-file-attachments/proposal.md)中记录，但实现尚未开始。详细云端前置见[对象存储前置记录](cos-storage-prerequisites.md)。
+COS 前置状态（2026-12-04）：桶、子账号策略、本地凭据、Python SDK 依赖和 Web CORS 规则已准备；凭据已通过 PUT、HEAD、GET 连通性验证。业务附件后端、Web、Android 和 OpenAPI 已实现；生产环境变量、旧本地附件迁移结果和浏览器/真机联调仍待部署时处理。详细步骤见[对象存储接入指南](cos-storage-prerequisites.md)。
 
 ### 1.2 通用约定
 
@@ -237,7 +238,7 @@ Issue #1 的账号创建对齐已实现：`POST /api/v1/admin/users/` 使用 `us
 | `POST /api/v1/app/personal-items/{id}/move/` | 拖动事项任务条时整体平移日期范围；请求目标起始日，服务端按原跨度计算新结束日 |
 | `DELETE /api/v1/app/personal-items/{id}/` | 删除本人事项；删除确认由客户端负责，服务端物理删除记录 |
 | `GET /api/v1/app/company-items/` | 为“事件纪”提供已发布公司事项列表，最多 10 条 |
-| `GET /api/v1/app/company-items/{id}/` | 当前实现返回已发布事项正文；COS 附件改造完成后计划同时返回附件元数据（不含下载 URL），仍在当前列表展开 |
+| `GET /api/v1/app/company-items/{id}/` | 返回已发布事项正文及附件元数据（不含下载 URL），在事件纪列表展开 |
 
 首页“任务看版”是根据当前用户承担的未完成任务计算出的最多 10 条，不是管理员维护的全公司排行榜；按当前需求文档规定的来源和截止时间排序。每日事项是员工自行创建的备忘录，首页只预览日期范围覆盖业务时区今天的本人事项，最多五条，创建和管理入口位于个人月历。旧个人重点接口仅为已有客户端兼容保留；新 App 不调用这些接口，也不把其任务数据展示为每日事项。
 
@@ -3512,40 +3513,40 @@ Issue2 不提供 `POST /api/v1/admin/users/{id}/reset-password/`。员工密码�
 
 以上业务接口示例统一采用 `code/message/data/requestId` 外壳。成功时 `code` 为 `200`、`message` 为 `success`；分页接口的 `count/next/previous/results` 位于 `data` 内。失败时 `code` 与 HTTP 状态码一致，例如 `400`、`401`、`403`、`404`、`409`，`data` 内放错误详情。`requestId` 为每次请求生成的追踪标识，应同时写入后端日志。
 
-`/api/schema/` 返回 OpenAPI 文档本身，`/api/docs/` 和 `/api/redoc/` 返回 HTML，因此它们不套业务响应外壳。当前头像和本地事项附件二进制上传使用 `multipart/form-data`，其 JSON 响应仍使用统一外壳；规划中的 COS 附件流程通过 JSON 申请授权，再由客户端直接 PUT 文件内容到 COS。
+`/api/schema/` 返回 OpenAPI 文档本身，`/api/docs/` 和 `/api/redoc/` 返回 HTML，因此它们不套业务响应外壳。头像二进制上传使用 `multipart/form-data`；业务附件通过 JSON 申请授权，由客户端直接 PUT 文件内容到 COS。
 
-### 5.1 COS 业务附件（规划，尚未实现）
+### 5.1 COS 业务附件（已实现）
 
-本节定义后续 change `business-file-attachments` 的建议接口契约；当前后端仍使用本地事项附件接口，以下路径不能视为已上线接口。实际路由在实现时与 OpenAPI Schema 同步。每个文件的上传意向各自校验类型与大小；最多 10 个文件的数量限制在父对象保存或更新时按最终关联集合校验。
+业务接口已写入 Swagger / OpenAPI Schema。每个文件的上传意向单独校验类型和大小；最多 10 个文件的数量限制在父对象保存或更新时按最终关联集合校验。
 
 #### 上传授权与完成确认
 
-Web 管理员与 App 业务用户分别使用各自的认证空间申请上传授权，不向客户端返回 COS 永久密钥。建议接口：
+Web 管理员与 App 业务用户分别使用各自的认证空间申请上传授权，不向客户端返回 COS 永久密钥。
 
 | 方法与路径 | 用途 |
 |---|---|
 | `POST /api/v1/admin/attachments/upload-intents/` | Web 管理员为 `company_item` 附件申请临时上传授权 |
 | `POST /api/v1/admin/attachments/{id}/complete/` | 后端用 COS `HEAD` 核对对象存在、字节数与 MIME 后，将附件标记为可关联 |
-| `GET /api/v1/admin/attachments/{id}/download-url/` | 对事件纪附件做管理员权限校验后签发短时下载地址 |
-| `POST /api/v1/app/attachments/upload-intents/` | App 为 `task_definition` 或 `task_submission` 附件申请临时上传授权；后者同时校验任务及负责人权限 |
+| `GET /api/v1/admin/attachments/{id}/download-url/` | 管理员下载任意状态公司事项中的已关联附件 |
+| `POST /api/v1/app/attachments/upload-intents/` | App 为 `task_definition` 或 `task_submission` 附件申请临时上传授权；任务成果必须提交 `task_id` 并校验任务及负责人权限 |
 | `POST /api/v1/app/attachments/{id}/complete/` | 后端核对已上传对象并确认其可关联 |
-| `GET /api/v1/app/attachments/{id}/download-url/` | 按已关联的任务、成果或已发布事件纪校验可见权限后签发短时下载地址 |
+| `GET /api/v1/app/attachments/{id}/download-url/` | 按已关联的任务、成果或已发布事项校验可见权限后签发短时下载地址 |
 
-上传意向请求提交 `purpose`、原始文件名、字节数和 MIME 类型。响应包含附件 ID、仅对此对象和 PUT 操作有效的签名地址、所需请求头及过期时间。客户端 PUT 成功后调用完成确认接口；后端通过 SDK 执行 `HEAD`，实际大小或类型不符合申请时拒绝关联并安排对象清理。建议上传地址有效期 15 分钟，下载地址有效期 5 分钟；数据库和详情 API 均不保存或返回永久 URL。
+上传意向请求提交 `purpose`、原始文件名、字节数和 MIME 类型；任务修改或成果上传同时提交 `task_id`。响应包含附件 ID、仅对此对象和 PUT 操作有效的签名地址、所需 `Content-Type` 请求头及过期时间。客户端 PUT 成功后调用无请求正文的完成确认接口；后端通过 SDK 执行 `HEAD`，实际大小或类型不符合申请时拒绝关联并安排对象清理。上传地址有效期 15 分钟，下载地址有效期 5 分钟；数据库和详情 API 均不保存或返回永久 URL。
 
-完成公司事项、任务创建/编辑或成果提交时，正文请求携带 `attachment_ids` 数组完成关联。服务端校验附件上传者、用途、对象状态、最终数量上限和归属；任务或事项编辑仅可保留本对象已关联的 ID，不能借此转移到另一业务对象。创建事项/任务前已上传但未关联的附件以上传者和用途暂存；表单取消后 24 小时仍未关联的对象及记录由清理任务删除。移除已关联附件时先撤销业务可见性，再删除 COS 对象；删除失败进入可重试状态。
+创建/编辑公司事项、创建/编辑任务和提交任务成果时，请求携带 `attachment_ids` 数组完成关联。服务端校验附件上传者、用途、对象状态、最终数量上限和归属；事项或任务编辑仅可保留本对象已关联的 ID，不能借此转移到另一业务对象。创建事项/任务前已上传但未关联的附件以上传者和用途暂存；表单取消后 24 小时仍未关联的对象及记录由 `cleanup_business_attachments` 清理命令删除。移除已关联附件时先撤销业务可见性，再删除 COS 对象；删除失败进入可重试状态。
 
-任务详情与成果记录只返回 `id`、`original_name`、`mime_type`、`size_bytes` 等展示元数据。用户点击下载时再请求短时地址；后端按任务既有 `visible_task` 规则校验，且仅允许已有权查看该成果/事项详情的人下载。事件纪仅当事项处于已发布状态时向 App 用户提供下载授权。浏览器通过短时 PUT/GET 访问 COS，实施时需联调当前桶 CORS 的允许方法和响应头；Android 原生网络请求不受浏览器 CORS 限制。
+任务详情与成果记录只返回 `id`、`original_name`、`mime_type`、`size_bytes` 等展示元数据。用户点击下载时再请求短时地址；后端按任务既有 `visible_task` 规则校验，且仅允许已有权查看该成果/事项详情的人下载。事件纪仅当事项处于已发布状态时向 App 用户提供下载授权。Web 通过短时 PUT 访问 COS，浏览器联调需确认桶 CORS 允许 Web 生产域名发送 PUT 和 `Content-Type`；Android 原生网络请求不受浏览器 CORS 限制。
 
-每个业务附件组最多 10 个文件、每个文件最多 10 MiB，类型复用当前白名单：PDF、PNG、JPEG、TXT、DOC、DOCX、XLS、XLSX。前端提示不能替代后端校验。
+每个业务附件组最多 10 个文件、每个文件最多 10 MiB，类型白名单为 PDF、PNG、JPEG、TXT、DOC、DOCX、XLS、XLSX。前端提示不能替代后端校验。旧版 `MEDIA_ROOT` 文件的线上迁移和 COS 环境变量配置见[对象存储接入指南](cos-storage-prerequisites.md)。
 
 ## 6. 联调前待定项
 
 1. 管理员与业务用户采用独立 Django 用户模型还是同一认证表的类型隔离；JWT 的受众和密钥策略。
 2. 组织调整后，历史日志/任务查看权限按当前组织关系还是创建时组织快照计算。
-3. AI 厂商数据留存、MBTI 题目和计分方案；COS 业务附件范围与签名直传方案已记录在 `business-file-attachments` change，尚待实现和联调。
+3. AI 厂商数据留存、MBTI 题目和计分方案。
 4. 精确分页上限、字段长度、错误码清单、访问频率限制和刷新令牌有效期。
 
 ## 7. 与 Swagger 的关系
 
-本设计稿是接口契约讨论稿。开发接口时应在 DRF View/Serializer 上补充中文 `summary`、`description`、参数和响应 Schema，使 `/api/docs/` 中的契约与实现同步；不要把本文档中尚未实现的路径当成 Swagger 已提供的接口。使用步骤见 [`swagger-guide.md`](../cooperate/swagger-guide.md)。
+本设计稿包含已实现接口和仍在讨论中的接口；已实现的业务附件路由已在 DRF View/Serializer 上补充中文 `summary`、`description`、参数和响应 Schema，并出现在 `/api/docs/`。其他未实现路径不代表 Swagger 已提供。使用步骤见 [`swagger-guide.md`](../cooperate/swagger-guide.md)。

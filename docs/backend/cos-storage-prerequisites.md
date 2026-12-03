@@ -1,30 +1,72 @@
-# COS 对象存储前置记录
+# COS 对象存储接入与服务器配置
 
-更新时间：2026-12-03
+更新时间：2026-12-04
 
-本文记录 COS 云资源、本地开发环境和业务附件方案状态。云端连通性前置已完成；业务范围已经明确，并在 `business-file-attachments` OpenSpec change 中形成待评审方案。该 change 尚未实施，GitHub Issue 按产品负责人此前安排暂不发布，待前置事项统一完成后再发布。
+## 当前状态
 
-## 已完成的前置工作
+- COS 桶位于 `ap-beijing`，Pandora 专用 CAM 子账号、开发环境密钥和 COS Python SDK 已完成配置。
+- 本地已用 COS 凭据验证 PUT、HEAD、GET；测试对象保留在桶内：`pandora-smoke-test/cos-connectivity-20261203T052404Z-8771cd68.txt`。
+- 桶 CORS 已包含 `http://localhost:5173`、`http://127.0.0.1:5173` 和 `https://pandora.xinphotoshare.click`，并允许 PUT、GET、HEAD、DELETE；Allow-Headers 为 `*`，Expose-Headers 包含 ETag、Content-Length、x-cos-request-id。
+- 附件业务代码已接入 Web、Android 和后端。代码会通过环境变量读取 COS 凭据，数据库存元数据；附件正文保持私有并直传 COS。真实浏览器、Android 手机和生产桶联调尚未执行。
+- `backend/db.sqlite3` 本地没有旧公司事项附件行，仓库内也没有 `backend/media/`；生产服务器数据尚未检查。部署命令会保守迁移服务器上的旧行和文件。
 
-- 已创建位于 `ap-beijing` 的 COS 桶，并为 Pandora 专用 CAM 子账号配置限定到该桶对象范围的访问策略。
-- 本地 `backend/.env` 已配置 `COS_SECRET_ID`、`COS_SECRET_KEY`、`COS_REGION` 和 `COS_BUCKET`。该文件受 Git 忽略；仓库文档和样例不得记录密钥值。
-- `backend/requirements.txt` 已加入 `cos-python-sdk-v5`，`backend/.env.example` 已列出所需变量。新环境可通过 `pip install -r requirements.txt` 安装依赖。
-- 使用本地凭据完成了对象上传（PUT）、元数据读取（HEAD）和下载（GET）验证，下载内容与上传内容一致。未执行删除操作。
-- 测试对象按要求保留在桶中，控制台对象键为 `pandora-smoke-test/cos-connectivity-20261203T052404Z-8771cd68.txt`。
-- 已在桶级别保存 CORS 规则：来源包括 `http://localhost:5173`、`http://127.0.0.1:5173` 和 `https://pandora.xinphotoshare.click`；允许方法含 PUT、GET、HEAD、DELETE；Allow-Headers 为 `*`；Expose-Headers 含 ETag、Content-Length、x-cos-request-id；Max-Age 为 60 秒；Vary 已启用。若 Web 删除始终经由后端处理，可在确认后移除 CORS 的 DELETE 方法。
+CORS 只决定浏览器能否跨来源调用 COS，不提供认证或授权。Android 原生网络请求和后端 Python SDK 不依赖浏览器 CORS。文件删除由后端签名 SDK 执行；Web 直传只需要 PUT。当前桶规则可以继续用于联调。
 
-CORS 用于浏览器 Web 直接访问 COS 的跨来源请求。后端 Python SDK 和原生 Android 网络请求不依赖 CORS；Android 仍需后端提供有时效限制的授权 URL。CORS 规则不代替 CAM 权限或对象签名。
+## 上传和下载方式
 
-## 当前业务实现状态
+1. Web/App 通过认证 API 申请一个文件的上传意向。后端校验用途、文件名、类型、大小和业务权限，生成随机对象键并返回短时 PUT 地址。
+2. Web/App 直接把文件传到私有 COS。浏览器必须发送意向响应中返回的 `Content-Type` 请求头。
+3. 客户端调用完成接口；后端对 COS 对象执行 HEAD，校验实际字节数和 Content-Type。
+4. 创建或更新事项/任务、提交任务成果时，客户端一并提交 `attachment_ids`。后端校验归属和业务用途后保存关联。
+5. 详情只返回文件名、类型、大小和附件 ID。用户点下载时，后端重新检查业务权限并签发五分钟有效的 GET 地址。
 
-- COS SDK 依赖和环境变量模板已准备，但 Pandora 后端尚未使用 SDK，也没有生成 COS 预签名 URL 的业务接口。
-- Issue #22 的公司事项附件接口仍通过 `multipart/form-data` 写入本地 `MEDIA_ROOT`；当前 Web 和 App 尚无事项附件操作入口。现有本地接口/模型属于历史技术实现，尚未替换为 COS。
-- 业务范围已确定：Web 管理员给事件纪事项添加多个可选附件；App 用户在展开已发布事件时查看和下载；App 用户创建任务时可添加多个可选任务附件；提交任务成果时也可添加多个可选成果附件。附件分别归属事项、任务定义或单次成果提交，显示文件类型图标、名称和下载操作。
-- 下载权限跟随事项发布可见性及现有任务/成果详情权限。对象保持私有，后端检查业务权限后才签发短时下载地址；数据库保存元数据和关联，不保存文件二进制或永久 URL。范围不包含日志、个人每日事项、进展动态和 Web 管理员查看任务附件。
-- 文件上限暂定每个业务附件组最多 10 个、每个文件最多 10 MiB；类型复用现有 PDF、PNG、JPEG、TXT、DOC、DOCX、XLS、XLSX 白名单；取消表单后未关联文件在 24 小时后清理。接口与数据方案详见 [`business-file-attachments`](../../openspec/changes/business-file-attachments/proposal.md)。
-- 当前后端本地附件记录和文件是否存在尚未盘点。COS 改造前应核查；若没有数据则无需搬迁，若有则先决定迁移或保留，不能静默删除。
-- 正式部署接入 COS 前，需确认生产环境并将变量安全地加入 Jenkins 共享环境文件 `/opt/pandora/shared/.env`，不得将密钥提交到仓库。
+目前限制为每个附件组最多 10 个文件、单文件最多 10 MiB；类型为 PDF、PNG、JPEG、TXT、DOC、DOCX、XLS、XLSX。未关联文件超过 24 小时后由清理命令删除。具体接口和响应见 [API 设计文档的 COS 业务附件章节](api-design.md#51-cos-业务附件已实现)。
 
-## 后续实施事项
+## 服务器配置与首次部署
 
-业务范围与附件生命周期已形成文档方案。后续发布统一 GitHub Issue 后，按 OpenSpec tasks 实施；部署前配置生产环境变量、核查本地旧附件、联调真实 Web PUT/GET CORS 及 Android 上传/下载，并确认失败删除的重试和孤儿清理任务可运行。
+生产服务器与开发电脑各自使用独立环境配置。服务器 COS 凭据放在 Jenkins 部署使用的 `/opt/pandora/shared/.env`，不要写入仓库、Web 的 `.env`、Android 配置或命令行参数。至少配置：
+
+```dotenv
+COS_SECRET_ID=服务器使用的CAM子账号SecretId
+COS_SECRET_KEY=服务器使用的CAM子账号SecretKey
+COS_REGION=ap-beijing
+COS_BUCKET=控制台显示的完整存储桶名称
+```
+
+其中 `COS_BUCKET` 填控制台完整桶名（包括名称后的 APPID 后缀），`COS_REGION` 与桶所在地域一致。部署账号需要在该桶对象范围内拥有 `PutObject`、`GetObject`、`HeadObject`、`DeleteObject`；对象保持私有。不要给浏览器或 App 配置这组长期密钥。
+
+首次部署前按以下顺序处理：
+
+1. 在服务器安全地编辑 `/opt/pandora/shared/.env`，确认上述四项存在。保留现有 `DJANGO_SECRET_KEY`、`DJANGO_DEBUG=False`、`IDENTITY_NUMBER_ENCRYPTION_KEY` 和数据库配置，不要覆盖整份文件。
+2. 检查桶的 CORS 来源包含实际 Web 域名 `https://pandora.xinphotoshare.click`，允许 PUT，Allow-Headers 至少允许 `Content-Type`。不要为浏览器开放 CAM 密钥；删除仍由后端执行。
+3. 按 [`Jenkins 部署文档`](../cicd/jenkins-deploy.md)把数据库/媒体备份、`migrate` 和 `migrate_legacy_company_item_attachments` 步骤同步到服务器的 `/opt/pandora/deploy.sh`，再部署代码。该脚本是服务器外部运维文件，更新仓库文档不会自动修改线上脚本。部署时应先备份数据库及 `/var/lib/pandora/media`；若服务器没有旧附件，迁移命令会提示无需迁移；若有记录，会把旧文件复制到 COS 并用 HEAD 校验。只有服务健康检查通过后，才执行 `--prune-local` 清理已迁移的本地副本。
+4. 首次验证时在 Web 新建一条草稿并附加一个小文件，保存后确认详情返回附件元数据；在 App 打开已发布事项或任务详情下载该文件。另验证任务创建和成果提交的附件关联。确认可下载后再开放给实际员工使用。
+5. 配置定时清理。建议每小时执行一次；可在服务器 crontab 加入下面一行（本部署的 `prod_settings`、虚拟环境和路径与 Jenkins 部署文档一致）：
+
+```cron
+15 * * * * cd /opt/pandora/app/backend && PYTHONPATH=/opt/pandora:/opt/pandora/app/backend DJANGO_SETTINGS_MODULE=prod_settings /opt/pandora/venv/bin/python manage.py cleanup_business_attachments --limit 500 >> /var/log/pandora-attachment-cleanup.log 2>&1
+```
+
+`cleanup_business_attachments` 会删除过期未关联对象，并重试已进入删除队列的对象；失败记录留在数据库中等待下次执行。检查日志确认成功后，再定期观察失败数和 COS 账单。
+
+如果生产服务健康检查失败，部署脚本会回滚代码，且本地媒体副本尚未清理。修复问题并重新部署即可重试迁移。若 COS 返回 403，检查 CAM 子账号的桶资源范围、地域、桶名和服务端 `.env`；若浏览器 PUT 报 CORS 错误，检查浏览器 Origin、PUT 方法和 `Content-Type` Allow-Headers。
+
+## 环境变量说明
+
+`backend/.env.example` 提供变量模板。代码默认上传签名有效期 15 分钟、下载签名有效期 5 分钟、未关联附件保留 24 小时。开发/生产环境都可用以下变量覆盖限制；日常部署无需额外设置：
+
+```dotenv
+COS_UPLOAD_URL_TTL_SECONDS=900
+COS_DOWNLOAD_URL_TTL_SECONDS=300
+BUSINESS_ATTACHMENT_MAX_BYTES=10485760
+BUSINESS_ATTACHMENT_ORPHAN_TTL_HOURS=24
+```
+
+COS Bucket CORS 规则和后端 Web API 的 `CORS_ALLOWED_ORIGINS` 是两套不同配置：前者供浏览器直连 COS，后者供浏览器访问 Pandora API。
+
+## 相关文档
+
+- [API 设计与 Swagger 契约](api-design.md)
+- [附件数据库设计](database-design.md#issue-22--业务附件数据模型)
+- [OpenSpec 附件功能设计](../../openspec/changes/business-file-attachments/design.md)
+- [Jenkins 部署脚本与回滚流程](../cicd/jenkins-deploy.md)

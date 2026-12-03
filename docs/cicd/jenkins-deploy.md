@@ -213,6 +213,9 @@ echo "==> 1/7 备份当前代码与数据库"
 mkdir -p "$SBK"
 tar -czf "$SBK/app-$STAMP.tar.gz" -C /opt/pandora app
 cp -a /var/lib/pandora/db.sqlite3 "$SBK/db-$STAMP.sqlite3"
+if [ -d /var/lib/pandora/media ]; then
+  cp -a /var/lib/pandora/media "$SBK/media-$STAMP"
+fi
 
 echo "==> 2/7 下载代码（$BRANCH）"
 rm -rf "$NEW" "$NEW.tgz"; mkdir -p "$NEW"
@@ -244,6 +247,7 @@ cd "$APP/backend"
 export PYTHONPATH=/opt/pandora:"$APP/backend"
 export DJANGO_SETTINGS_MODULE=prod_settings
 "$VENV/bin/python" manage.py migrate --noinput
+"$VENV/bin/python" manage.py migrate_legacy_company_item_attachments
 "$VENV/bin/python" manage.py collectstatic --noinput >/dev/null
 
 echo "==> 6/7 前端构建"
@@ -257,6 +261,9 @@ echo "==> 7/7 重启后端并做健康检查"
 systemctl restart pandora-backend
 for i in $(seq 1 20); do
   if curl -fsS --max-time 3 "$PUBLIC_URL/api/health/" >/dev/null 2>&1; then
+    if ! (cd "$APP/backend" && "$VENV/bin/python" manage.py migrate_legacy_company_item_attachments --prune-local); then
+      echo "⚠️  COS 中的数据已验证；本地旧附件副本清理失败，保留副本并稍后重试。" >&2
+    fi
     echo " ✅ 部署成功：$BRANCH @ ${REMOTE_SHA:0:12}"
     exit 0
   fi
@@ -375,14 +382,15 @@ systemctl restart jenkins
 | 步骤 | 动作 | 为什么 |
 | --- | --- | --- |
 | 0/7 | 查询远端 commit SHA，与 `app/.deploy-sha` 比对 | 无变化直接退出，避免无意义重启 |
-| 1/7 | 打包 `app` 目录，复制 `db.sqlite3` | 回滚与灾难恢复的底线 |
+| 1/7 | 打包 `app` 目录，复制数据库和 `/var/lib/pandora/media` | 回滚与灾难恢复的底线 |
 | 2/7 | 按 SHA 下载 tarball → 解压到 `app-new` → 链 `.env` | 按 SHA 保证部署的正是审核过的版本 |
 | 3/7 | `pip install -r requirements.txt` | 失败时线上仍是旧版本 |
 | 4/7 | `mv app app-old && mv app-new app` | 原子切换，不出现"半个版本" |
-| 5/7 | `migrate` + `collectstatic` | 数据库结构与静态资源同步 |
+| 5/7 | `migrate` + 旧事项附件迁移 + `collectstatic` | 先备份本地媒体，再核验迁移到私有 COS |
 | 6/7 | `npm ci` + `vite build` | 静态产物交给 Nginx 直接读 |
 | 7/7 | 重启 gunicorn，轮询 `/api/health/` 20 次 | 进程起来 ≠ 服务可用 |
-| 失败 | 新目录改名 `app.failed`，`app-old` 换回 `app`，重启 | 自动止血 |
+| 健康检查失败 | 新目录改名 `app.failed`，`app-old` 换回 `app`，重启 | 本地媒体副本仍保留，旧版本可以读取 |
+| 健康检查通过 | 用 `--prune-local` 清理已验证迁移的本地副本 | 清理失败不影响已上线功能，可重试 |
 
 ## 8. 回滚
 

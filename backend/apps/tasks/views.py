@@ -11,6 +11,8 @@ from rest_framework.views import APIView
 from apps.accounts.app_audit import record_app_operation, user_reference_snapshot
 from apps.accounts.authentication import IsBusinessUser, ScopedJWTAuthentication, has_complete_supervisor_chain
 from apps.accounts.models import AppOperationAuditLog, Department, Team, User
+from apps.attachments.models import BusinessAttachment
+from apps.attachments.services import replace_attachment_set
 from apps.core.api import BusinessAPIView, StandardPagination, paginated_response
 from apps.logs.views import descendants, parse_date
 from apps.tags.services import tag_name_snapshots
@@ -28,7 +30,7 @@ from .services import (assignable_users, assigned_to, create_approval_round, cre
                        json_value, require_creator, require_executable, responsible_for, responsible_ids,
                        resolve_task_notifications, send_assignment, set_task_tags,
                        subordinate_ids, task_assignees, task_detail, task_summary, task_tags, user_brief,
-                       validate_assignee_ids, validated_task_tags, visible_task)
+                       task_submission_data, validate_assignee_ids, validated_task_tags, visible_task)
 
 
 TASK_DATE_FILTER_PARAMETERS = [
@@ -153,14 +155,22 @@ class TaskListView(BusinessAPIView):
                 )
                 task.secondary_assignees.set(secondary)
                 set_task_tags(task, tags)
+                attachment_change = replace_attachment_set(
+                    parent=task,
+                    purpose=BusinessAttachment.Purpose.TASK_DEFINITION,
+                    attachment_ids=values.get("attachment_ids", []),
+                    actor=request.user,
+                )
                 changes = {key: {"before": None, "after": json_value(value)} for key, value in values.items()
-                           if key not in {"tag_ids", "assignee_ids", "assignee_id", "secondary_assignee_ids"}}
+                           if key not in {"tag_ids", "assignee_ids", "assignee_id", "secondary_assignee_ids", "attachment_ids"}}
                 changes["assignee_ids"] = {"before": [], "after": [user_brief(user) for user in assignees]}
                 if tags:
                     changes["tag_ids"] = {
                         "before": [],
                         "after": tag_name_snapshots([tag.pk for tag in tags]),
                     }
+                if attachment_change["after"]:
+                    changes["attachment_ids"] = {"before": [], "after": attachment_change["after"]}
                 TaskChangeHistory.objects.create(task=task, actor=request.user,
                     change_type=TaskChangeHistory.Change.CREATED, changes=changes)
                 if task.approval_status == Task.Approval.PENDING:
@@ -346,6 +356,20 @@ class TaskDetailView(BusinessAPIView):
                             "before": tag_name_snapshots(before),
                             "after": tag_name_snapshots(after),
                         }
+                    continue
+                if field == "attachment_ids":
+                    attachment_change = replace_attachment_set(
+                        parent=task,
+                        purpose=BusinessAttachment.Purpose.TASK_DEFINITION,
+                        attachment_ids=value,
+                        actor=request.user,
+                    )
+                    if attachment_change["changed"]:
+                        changes[field] = {
+                            "before": attachment_change["before"],
+                            "after": attachment_change["after"],
+                        }
+                        key_changed = True
                     continue
                 if getattr(task, field) != value:
                     changes[field] = {"before": json_value(getattr(task, field)), "after": json_value(value)}
@@ -543,6 +567,12 @@ class TaskSubmissionView(BusinessAPIView):
             row = TaskSubmission.objects.create(task=task, submitted_by=request.user,
                 completion_note=values["completion_note"], materials_note=values.get("materials_note", ""),
                 review_status=(TaskSubmission.Review.SELF_COMPLETED if self_assigned else TaskSubmission.Review.WAITING))
+            attachment_change = replace_attachment_set(
+                parent=row,
+                purpose=BusinessAttachment.Purpose.TASK_SUBMISSION,
+                attachment_ids=values.get("attachment_ids", []),
+                actor=request.user,
+            )
             resolve_task_notifications(task, [
                 TaskNotification.Type.ASSIGNMENT_RECEIVED, TaskNotification.Type.SUBMISSION_RETURNED,
             ])
@@ -561,11 +591,10 @@ class TaskSubmissionView(BusinessAPIView):
                     "completion_note": row.completion_note,
                     "materials_note": row.materials_note,
                     "review_status": row.review_status,
+                    "attachment_ids": [item["id"] for item in attachment_change["after"]],
                 },
             )
-        return Response({"id": row.pk, "task_id": task.pk, "review_status": row.review_status,
-                         "completion_note": row.completion_note, "materials_note": row.materials_note,
-                         "submitted_at": row.submitted_at}, status=201)
+        return Response({**task_submission_data(row), "task_id": task.pk}, status=201)
 
 
 class TaskReviewView(BusinessAPIView):

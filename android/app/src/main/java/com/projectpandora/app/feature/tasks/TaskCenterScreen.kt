@@ -16,6 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -28,6 +29,10 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.google.gson.JsonElement
 import com.google.gson.JsonNull
 import com.google.gson.JsonObject
+import com.projectpandora.app.core.attachments.BusinessAttachmentList
+import com.projectpandora.app.core.attachments.BusinessAttachmentPicker
+import com.projectpandora.app.core.attachments.PickedBusinessFile
+import com.projectpandora.app.core.attachments.uploadPickedBusinessFiles
 import com.projectpandora.app.core.network.*
 import com.projectpandora.app.feature.tags.TagChipList
 import com.projectpandora.app.feature.tags.TagSelectionDialog
@@ -740,7 +745,11 @@ private fun TaskForm(api: BusinessApi, existing: JsonObject?, currentUserId: Lon
     var showEstimatedStartWheel by remember { mutableStateOf(false) }
     var showDueWheel by remember { mutableStateOf(false) }
     var selectedTags by remember(existing) { mutableStateOf(existing?.array("tags") ?: emptyList()) }
+    var taskAttachments by remember(existing) { mutableStateOf(existing?.array("attachments") ?: emptyList()) }
+    var pickedFiles by remember(existing) { mutableStateOf<List<PickedBusinessFile>>(emptyList()) }
+    var uploadedAttachmentIds by remember(existing) { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var error by remember { mutableStateOf("") }; var busy by remember { mutableStateOf(false) }; val scope = rememberCoroutineScope()
+    val context = LocalContext.current.applicationContext
     LaunchedEffect(Unit) {
         try {
             people = api.all(ROOT + "organization/assignable-users/")
@@ -807,10 +816,54 @@ private fun TaskForm(api: BusinessApi, existing: JsonObject?, currentUserId: Lon
             OutlinedButton(onClick = { showTagPicker = true }) { Text("选择标签") }
             TagChipList(selectedTags, emptyText = "未选择")
         }
+        BusinessAttachmentPicker(
+            files = pickedFiles,
+            onFilesChanged = { pickedFiles = it },
+            existingAttachments = taskAttachments,
+            onRemoveExisting = { removed -> taskAttachments = taskAttachments.filterNot { it.long("id") == removed.long("id") } },
+            enabled = !busy,
+        )
         if (error.isNotEmpty()) Note(error)
-        PrimaryButton("保存", { if (title.isBlank() || description.isBlank() || due.isBlank() || selectedAssignees.isEmpty()) error = "请填写标题、说明、至少一位负责人和截止时间。" else if (estimatedStart.isNotBlank() && parseTaskDateTime(estimatedStart).timeInMillis > parseTaskDateTime(due).timeInMillis) error = "预计开始时间不能晚于截止时间。" else scope.launch {
-            busy = true; try { val body = json { addProperty("title", title.trim()); addProperty("description", description.trim()); add("assignee_ids", ids(selectedAssignees.toList())); if (estimatedStart.isBlank()) add("estimated_start_at", JsonNull.INSTANCE) else addProperty("estimated_start_at", estimatedStart.trim()); addProperty("due_at", due.trim()); addProperty("required_materials", materials); addProperty("association_note", association); add("tag_ids", ids(selectedTags.map { it.long("id") })) }; if (existing == null) api.post(ROOT + "tasks/", body) else api.patch(ROOT + "tasks/${existing.long("id")}/", body); onSaved() } catch (e: Exception) { error = e.businessMessage() } finally { busy = false }
-        } }, enabled = !busy)
+        PrimaryButton("保存", {
+            if (title.isBlank() || description.isBlank() || due.isBlank() || selectedAssignees.isEmpty()) {
+                error = "请填写标题、说明、至少一位负责人和截止时间。"
+            } else if (estimatedStart.isNotBlank() && parseTaskDateTime(estimatedStart).timeInMillis > parseTaskDateTime(due).timeInMillis) {
+                error = "预计开始时间不能晚于截止时间。"
+            } else scope.launch {
+                busy = true
+                error = ""
+                try {
+                    val uploadedIds = uploadPickedBusinessFiles(
+                        context = context,
+                        api = api,
+                        files = pickedFiles,
+                        purpose = "task_definition",
+                        taskId = existing?.long("id"),
+                        cachedIds = uploadedAttachmentIds,
+                        onUploaded = { uri, attachmentId -> uploadedAttachmentIds = uploadedAttachmentIds + (uri to attachmentId) },
+                    )
+                    val attachmentIds = taskAttachments.map { it.long("id") } + uploadedIds
+                    val body = json {
+                        addProperty("title", title.trim())
+                        addProperty("description", description.trim())
+                        add("assignee_ids", ids(selectedAssignees.toList()))
+                        if (estimatedStart.isBlank()) add("estimated_start_at", JsonNull.INSTANCE) else addProperty("estimated_start_at", estimatedStart.trim())
+                        addProperty("due_at", due.trim())
+                        addProperty("required_materials", materials)
+                        addProperty("association_note", association)
+                        add("tag_ids", ids(selectedTags.map { it.long("id") }))
+                        add("attachment_ids", ids(attachmentIds))
+                    }
+                    if (existing == null) api.post(ROOT + "tasks/", body)
+                    else api.patch(ROOT + "tasks/${existing.long("id")}/", body)
+                    onSaved()
+                } catch (failure: Exception) {
+                    error = failure.businessMessage()
+                } finally {
+                    busy = false
+                }
+            }
+        }, enabled = !busy)
     }
     if (showAssigneePicker) {
         AssigneePickerDialog(
@@ -988,6 +1041,9 @@ private fun AssigneeTreeNode(
 private fun TaskDetail(api: BusinessApi, task: JsonObject?, history: List<JsonObject>, me: Long, inInbox: Boolean, readOnly: Boolean, busy: Boolean, error: String, onBack: () -> Unit, onEdit: () -> Unit, onRefresh: () -> Unit, onApprovalReturned: () -> Unit) {
     val scope = rememberCoroutineScope(); var operation by remember { mutableStateOf("") }; var message by remember { mutableStateOf("") }; var materials by remember { mutableStateOf("") }; var actionError by remember { mutableStateOf("") }; var running by remember { mutableStateOf(false) }
     val id = task?.long("id") ?: 0L
+    val context = LocalContext.current.applicationContext
+    var submissionFiles by remember(id) { mutableStateOf<List<PickedBusinessFile>>(emptyList()) }
+    var uploadedSubmissionAttachmentIds by remember(id) { mutableStateOf<Map<String, Long>>(emptyMap()) }
     val creator = me != 0L && task?.obj("creator")?.long("id") == me
     val assigneeIds = task?.array("assignees")?.map { it.long("id") }?.toSet()
         ?.takeIf { it.isNotEmpty() }
@@ -1022,6 +1078,7 @@ private fun TaskDetail(api: BusinessApi, task: JsonObject?, history: List<JsonOb
                     if (approved) TaskStatusBadge("完成：${completionStatusLabel(t.string("completion_status"))}")
                 }
                 Text(t.string("description"), color = C.Ink, lineHeight = 22.sp)
+                BusinessAttachmentList(api, t.array("attachments"))
                 HorizontalDivider(color = C.Line)
                 TaskMetadata("创建人", t.obj("creator")?.string("display_name") ?: "未知")
                 val assigneeNames = t.array("assignees").map { it.string("display_name") }.filter(String::isNotBlank)
@@ -1081,6 +1138,7 @@ private fun TaskDetail(api: BusinessApi, task: JsonObject?, history: List<JsonOb
                             }
                             Text("完成说明：${row.string("completion_note")}", color = C.Ink, lineHeight = 21.sp)
                             if (row.string("materials_note").isNotBlank()) Text("交付材料说明：${row.string("materials_note")}", color = C.Ink)
+                            BusinessAttachmentList(api, row.array("attachments"))
                             if (row.string("review_comment").isNotBlank()) {
                                 val label = if (row.string("review_status") == "returned") "退回原因" else "验收意见"
                                 Note("$label：${row.string("review_comment")}", background = if (row.string("review_status") == "returned") C.ErrorPale else C.TealPale, color = if (row.string("review_status") == "returned") C.Error else C.Teal)
@@ -1115,6 +1173,8 @@ private fun TaskDetail(api: BusinessApi, task: JsonObject?, history: List<JsonOb
                         Button(onClick = {
                             message = returnedSubmission?.string("completion_note").orEmpty()
                             materials = returnedSubmission?.string("materials_note").orEmpty()
+                            submissionFiles = emptyList()
+                            uploadedSubmissionAttachmentIds = emptyMap()
                             operation = "submit"
                         }, modifier = Modifier.fillMaxWidth()) {
                             Text(if (submissions.isEmpty()) "提交完成结果" else "修改并重新提交")
@@ -1136,10 +1196,43 @@ private fun TaskDetail(api: BusinessApi, task: JsonObject?, history: List<JsonOb
         }
         if (actionError.isNotEmpty()) Note(actionError)
     }
-    if (operation.isNotEmpty()) AlertDialog(onDismissRequest = { if (!running) operation = "" }, title = { Text(when (operation) { "update" -> "追加执行进展"; "submit" -> "提交完成结果"; "cancel" -> "取消任务"; else -> "退回任务" }) }, text = { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { OutlinedTextField(message, { message = it }, Modifier.fillMaxWidth(), label = { Text(when (operation) { "submit" -> "完成说明（必填）"; "cancel" -> "取消原因（必填）"; "update" -> "进展内容（必填）"; else -> "退回原因（必填）" }) }, minLines = 3); if (operation == "submit" && task?.string("required_materials")?.isNotBlank() == true) OutlinedTextField(materials, { materials = it }, Modifier.fillMaxWidth(), label = { Text("交付材料说明（必填）") }); if (actionError.isNotBlank()) Text(actionError, color = C.Error) } }, confirmButton = { TextButton(enabled = !running, onClick = {
+    if (operation.isNotEmpty()) AlertDialog(onDismissRequest = { if (!running) operation = "" }, title = { Text(when (operation) { "update" -> "追加执行进展"; "submit" -> "提交完成结果"; "cancel" -> "取消任务"; else -> "退回任务" }) }, text = { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { OutlinedTextField(message, { message = it }, Modifier.fillMaxWidth(), label = { Text(when (operation) { "submit" -> "完成说明（必填）"; "cancel" -> "取消原因（必填）"; "update" -> "进展内容（必填）"; else -> "退回原因（必填）" }) }, minLines = 3); if (operation == "submit" && task?.string("required_materials")?.isNotBlank() == true) OutlinedTextField(materials, { materials = it }, Modifier.fillMaxWidth(), label = { Text("交付材料说明（必填）") }); if (operation == "submit") BusinessAttachmentPicker(files = submissionFiles, onFilesChanged = { submissionFiles = it }, enabled = !running); if (actionError.isNotBlank()) Text(actionError, color = C.Error) } }, confirmButton = { TextButton(enabled = !running, onClick = {
         if (message.isBlank()) { actionError = "请填写内容或原因。"; return@TextButton }
         if (operation == "submit" && task?.string("required_materials")?.isNotBlank() == true && materials.isBlank()) { actionError = "请填写交付材料说明。"; return@TextButton }
-        when (operation) { "update" -> action("updates/", json { addProperty("content", message) }); "submit" -> action("submissions/", json { addProperty("completion_note", message); addProperty("materials_note", materials) }); "cancel" -> action("cancel/", json { addProperty("reason", message) }); "approval-return" -> action("approval/", json { addProperty("decision", "returned"); addProperty("comment", message) }); "review-return" -> submission?.let { action("submissions/${it.long("id")}/review/", json { addProperty("decision", "returned"); addProperty("comment", message) }) } }
+        when (operation) {
+            "update" -> action("updates/", json { addProperty("content", message) })
+            "submit" -> scope.launch {
+                running = true
+                actionError = ""
+                try {
+                    val attachmentIds = uploadPickedBusinessFiles(
+                        context = context,
+                        api = api,
+                        files = submissionFiles,
+                        purpose = "task_submission",
+                        taskId = id,
+                        cachedIds = uploadedSubmissionAttachmentIds,
+                        onUploaded = { uri, attachmentId -> uploadedSubmissionAttachmentIds = uploadedSubmissionAttachmentIds + (uri to attachmentId) },
+                    )
+                    api.post(ROOT + "tasks/$id/submissions/", json {
+                        addProperty("completion_note", message)
+                        addProperty("materials_note", materials)
+                        add("attachment_ids", ids(attachmentIds))
+                    })
+                    operation = ""
+                    message = ""
+                    materials = ""
+                    onRefresh()
+                } catch (failure: Exception) {
+                    actionError = failure.businessMessage()
+                } finally {
+                    running = false
+                }
+            }
+            "cancel" -> action("cancel/", json { addProperty("reason", message) })
+            "approval-return" -> action("approval/", json { addProperty("decision", "returned"); addProperty("comment", message) })
+            "review-return" -> submission?.let { action("submissions/${it.long("id")}/review/", json { addProperty("decision", "returned"); addProperty("comment", message) }) }
+        }
     }) { Text("确定") } }, dismissButton = { TextButton(onClick = { operation = "" }) { Text("取消") } })
 }
 
@@ -1185,7 +1278,7 @@ private fun formatTaskChanges(changes: JsonObject?): String {
         "title" to "标题", "description" to "任务详情", "assignee_ids" to "负责人",
         "assignee_id" to "负责人", "secondary_assignee_ids" to "负责人",
         "estimated_start_at" to "预计开始时间", "due_at" to "截止时间", "required_materials" to "预期提交材料",
-        "association_note" to "关联说明", "tag_ids" to "关联标签",
+        "association_note" to "关联说明", "tag_ids" to "关联标签", "attachment_ids" to "附件",
     )
     return changes.entrySet().joinToString("\n") { (key, value) ->
         val diff = value.takeIf { it.isJsonObject }?.asJsonObject
@@ -1201,8 +1294,21 @@ private fun formatTaskChangeValue(field: String, value: JsonElement?): String =
         "assignee_ids" -> formatPeopleSnapshots(value)
         "assignee_id" -> formatPersonSnapshot(value)
         "secondary_assignee_ids" -> formatPeopleSnapshots(value)
+        "attachment_ids" -> formatAttachmentSnapshots(value)
         else -> formatJsonValue(value)
     }
+
+private fun formatAttachmentSnapshots(value: JsonElement?): String {
+    if (value == null || value.isJsonNull) return "无"
+    val entries = if (value.isJsonArray) value.asJsonArray.toList() else listOf(value)
+    return entries.mapNotNull { entry ->
+        val attachment = entry.takeIf { it.isJsonObject }?.asJsonObject
+        attachment?.get("original_name")
+            ?.takeUnless { it.isJsonNull }
+            ?.asStringOrNull()
+            ?.takeIf { it.isNotBlank() }
+    }.joinToString("、").ifBlank { "无" }
+}
 
 private fun formatPeopleSnapshots(value: JsonElement?): String {
     if (value == null || value.isJsonNull) return "无"

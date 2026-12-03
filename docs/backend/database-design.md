@@ -8,11 +8,11 @@
 
 `tasks_task` 保存任务定义、创建人/负责人、创建与派发部门快照、预计开始时间、截止时间、三个独立状态维度及完成/取消时间；内部 `returned_edit_required` 字段确保审批退回后必须先实际修改再重提。`tasks_taskapprovalrecord` 以 `(task_id, round)` 唯一约束保存每轮直属上级审批；`tasks_taskupdate` 和 `tasks_tasksubmission` 保存只追加文字进展及每次完成提交/验收；`tasks_taskchangehistory` 保存任务创建与定义修改的字段差异；`tasks_tasknotification` 使用唯一 `event_key` 保存审批请求、审批结果、派发、取消及提交/验收通知，通知流程结束时间与已读状态分开保存，并按接收人/已读/创建时间建索引。`tags_tasktag` 保存任务与标签关系及首次关联时间，`(task_id, tag_id)` 唯一。任务实体由 `tasks/0001_initial` 创建，通知生命周期字段由 `tasks/0002_task_notification_lifecycle` 扩展，预计开始字段和时间约束由 `tasks/0004_task_estimated_start_at_and_more` 添加；`tasks/0005_alter_tasknotification_notification_type` 更新通知类型 choices，不改变表结构或既有通知数据。任务标签关联因迁移依赖关系由 `tags/0002` 和 `tags/0003` 创建。无任务树、进度百分比、实际开始时间、跨部门任务类型或通知推送实体。当前使用 SQLite；正式迁移 MySQL 前须验证迁移和索引语义。
 
-## Issue #22 后端已落地的数据模型
+## Issue #22 / 业务附件数据模型
 
-COS 桶、子账号访问策略、本地环境变量、Python SDK 依赖和 Web CORS 已完成前置准备，但尚未改变当前数据模型或存储实现。公司事项附件仍由现有接口写入本地 `MEDIA_ROOT`；任务及成果没有附件模型。业务附件范围、私有 COS 及签名直传方案现记录于[`business-file-attachments` OpenSpec change](../../openspec/changes/business-file-attachments/design.md)，尚未实施。详见[对象存储前置记录](cos-storage-prerequisites.md)。
+COS 基础设施前置已完成。新的业务附件表由 `attachments/0001_initial` 创建；新上传文件保存在私有 COS，关系数据库保存元数据和 typed link。服务器环境变量、旧本地文件迁移和定时清理说明见[对象存储接入指南](cos-storage-prerequisites.md)。
 
-`content_company_item` 保存标题、摘要、正文、`draft/published/offline` 状态、手动顺序、发布人与发布/下线时间及最近一次下线原因（重新发布时清空），索引 `(status, sort_order)`；发布上限 10 条由服务层在事务内校验（SQLite 下靠单写入者，MySQL 下对已发布行加锁）。当前 `content_company_item_attachment` 保存本地文件引用及元数据，实际文件落在 `MEDIA_ROOT`；管理端上传/删除接口仍在后端，但 Web 和 App 页面尚未接入。任务模块目前只有材料文字说明字段，不包含任务附件。下一阶段将以统一 COS 附件元数据和公司事项、任务、成果提交三类关联替换本地文件引用；详情接口只返回元数据，签名下载地址按次授权生成。`home_personal_focus_task` 保存用户自选的任务顺序，`(user_id, task_id)` 与 `(user_id, sort_order)` 唯一；`home_personal_focus_state` 以一对一保存首次预填时间。首页其余三个面板直接读取 `content_company_item`、`tasks_task` 与 `logs_daily_log`，不另建摘要表；`AdminAuditLog.module` 扩展 `company_items` 记录事项创建、编辑、发布、下线、排序与附件操作。管理端事项接口写审计，App 端全部只读。
+`content_company_item` 保存标题、摘要、正文、`draft/published/offline` 状态、手动顺序、发布人与发布/下线时间及最近一次下线原因（重新发布时清空），索引 `(status, sort_order)`；发布上限 10 条由服务层在事务内校验（SQLite 下靠单写入者，MySQL 下对已发布行加锁）。旧表 `content_company_item_attachment` 保留为迁移来源，原管理端本地 multipart 路由已退役；Web 事项附件改由统一 COS 附件元数据和 `attachments_companyitemattachmentlink` 关联。任务定义和每次成果提交分别通过独立关联表保存附件，不把文件二进制放入数据库。详情接口只返回文件元数据，签名下载地址按次授权生成。`home_personal_focus_task` 保存用户自选的任务顺序，`(user_id, task_id)` 与 `(user_id, sort_order)` 唯一；`home_personal_focus_state` 以一对一保存首次预填时间。首页其余三个面板直接读取 `content_company_item`、`tasks_task` 与 `logs_daily_log`，不另建摘要表；`AdminAuditLog.module` 扩展 `company_items` 记录事项创建、编辑、发布、下线、排序与附件操作。管理端事项接口写审计，App 端全部只读。
 
 ## Issue #8 已落地数据模型：个人每日事项
 
@@ -359,26 +359,28 @@ Issue2 已调整用户角色/组织约束，使负责人撤销或停用后的过
 | `mime_type`, `size_bytes` | 字符串/整数 | 类型及大小 |
 | `uploaded_at` | 时间 | 上传时间 |
 
-该表是既有后端实现：文件元数据和本地文件引用保存在关系行，二进制写入开发环境 `MEDIA_ROOT`。当前没有业务页面使用该上传接口。后续 COS 改造会替换本地引用；迁移前应盘点该表记录和磁盘文件，确认无历史附件后再按迁移方案调整，不自动删除或公开已有文件。
+该表是旧版本地附件实现，文件元数据和相对路径保存在关系行，二进制写入 `MEDIA_ROOT`。本次保留旧模型仅供迁移命令逐条读取；新接口不再创建本地附件记录，也不再返回旧本地 URL。服务器有旧记录时，部署迁移先将对象复制并验证到 COS；`--prune-local` 仅在新版本健康检查通过后清理本地副本。旧记录行仍保留作为迁移来源追溯。
 
-#### COS 附件模型（规划，尚未实施）
+#### `attachments_businessattachment`（已实现）
 
-以下是 `business-file-attachments` change 的建议模型，不代表当前已迁移的数据库表。附件二进制只保存在私有 COS；关系数据库只保存对象引用、元数据、上传状态和业务关联。
+附件二进制保存在私有 COS；关系数据库只保存对象引用、元数据、上传状态和业务关联。
 
 | 共享附件元数据 | 字段 / 规则 | 说明 |
 |---|---|---|
 | `id` | 主键 | 附件 ID |
-| `uploader_id` | 用户外键 | 上传人；管理员或 App 用户 |
+| `uploader_id` | 可空用户外键 | 上传人；旧版迁移记录为空 |
+| `legacy_source_id` | 可空唯一外键 | 迁移来源 `content_company_item_attachment` |
 | `purpose` | 枚举 | `company_item`、`task_definition`、`task_submission` |
 | `object_key` | 唯一随机字符串 | 服务端生成，不使用原始文件名作为 COS 键 |
-| `original_name` | 字符串 | 页面展示用原始文件名，清理控制字符并限制长度 |
-| `mime_type`, `size_bytes` | 字符串 / 整数 | 后端按白名单和 COS `HEAD` 结果校验 |
-| `state` | 枚举 | `pending`、`ready`、`linked`、`delete_pending`、`deleted` |
-| `created_at`, `uploaded_at`, `expires_at` | 可空时间 | 上传意向、完成确认和未关联附件过期时间 |
+| `original_name` | 字符串 | 页面展示用文件名，清理控制字符并限制长度 |
+| `mime_type`, `size_bytes` | 字符串 / 非负整数 | 后端按扩展名白名单、声明值和 COS `HEAD` 结果校验 |
+| `status` | 枚举 | `pending`、`ready`、`linked`、`delete_pending` |
+| `created_at`, `intent_expires_at`, `orphan_expires_at`, `uploaded_at` | 时间 | 创建、上传授权失效、未关联附件清理期限和上传完成时间 |
+| `delete_attempts`, `last_delete_error` | 整数 / 字符串 | COS 删除重试次数和最近错误摘要 |
 
-三个 typed link 表分别关联公司事项、任务定义和单次 `TaskSubmission`，每个附件最多属于一个业务对象。父对象保存时校验上传人、用途、状态和文件数量；同一父对象编辑时可以继续提交其现有关联附件 ID。任务定义附件与某次成果提交附件分开；新一次成果重提产生的附件关联到新提交记录，不覆盖历史提交附件。任务详情权限同时控制对应附件下载；管理员只管理公司事项附件，不能由此读取任务附件。
+`attachments_companyitemattachmentlink`、`attachments_taskattachmentlink`、`attachments_tasksubmissionattachmentlink` 分别关联公司事项、任务定义和单次 `TaskSubmission`，每个附件最多属于一个业务对象，并保存 `sort_order`。父对象保存时校验上传人、用途、状态和文件数量；同一父对象编辑时可以继续提交其现有关联附件 ID。任务定义附件与某次成果提交附件分开；新一次成果重提产生的附件关联到新提交记录，不覆盖历史提交附件。任务详情权限同时控制对应附件下载；管理员只管理公司事项附件，不能由此读取任务附件。
 
-每个附件组最多 10 个对象，每个对象最多 10 MiB，类型复用既有 PDF、PNG、JPEG、TXT、DOC、DOCX、XLS、XLSX 白名单。未关联对象在 24 小时后由清理任务删除；用户移除已关联附件时立即撤销业务引用，再异步删除 COS 对象并重试失败项。实现前核查现有本地附件记录；若存在文件，先形成迁移/保留决策后再变更存储模型。
+每个附件组最多 10 个对象，每个对象最多 10 MiB，类型为 PDF、PNG、JPEG、TXT、DOC、DOCX、XLS、XLSX。未关联对象在 24 小时后由 `cleanup_business_attachments` 管理命令清理；用户移除已关联附件时立即撤销业务引用，再删除 COS 对象并保留失败项供下次重试。迁移命令默认在确认 COS 文件和关联成功后保留本地副本；部署健康检查通过后使用 `--prune-local` 清理副本。
 
 ### 3.4 工作日志
 

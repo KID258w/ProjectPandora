@@ -95,14 +95,14 @@ openspec validate "task-dispatch-and-acceptance" --strict
 - MBTI 轻量问答的具体题目、题量、偏好计算规则和结果文案。
 - AI 服务商侧对话数据保留/删除规则、调用限制与超时重试策略。
 - 树洞真人帮助渠道在目标地区的可达性与上线核验。
-- 附件功能的生产部署环境和旧本地附件盘点结果；业务自然日时区等实现阶段约束仍需在相关 change 中确认。
+- 附件功能的生产 COS 环境变量、服务器旧附件迁移结果和 Web/Android 实机联调；业务自然日时区等实现阶段约束仍需在相关 change 中确认。
 
 这些未决项不阻止建立其余已确认的功能边界，但在涉及相关实现之前必须确认，不能在实施任务中自行猜定。
 
-## 5. COS 对象存储前置状态（2026-12-03）
+## 5. COS 对象存储与业务附件状态（2026-12-04）
 
 - COS 桶位于 `ap-beijing`；专用 CAM 子账号和本地 `backend/.env` 已配置。凭据只保存在被 Git 忽略的本地文件中，未记录在文档。
 - COS Python SDK 已加入后端依赖，`.env.example` 已列出相关配置项。使用本地凭据进行的 PUT、HEAD、GET 连通性验证均通过；测试对象保留在桶中，键为 `pandora-smoke-test/cos-connectivity-20261203T052404Z-8771cd68.txt`。DELETE 未测试。
 - 桶级 CORS 已配置本地 Web 和线上 Web 来源，支持 PUT、GET、HEAD、DELETE；原生 Android 和后端 SDK 不依赖浏览器 CORS。
-- 上述工作仅为云资源和开发环境前置，不构成业务附件功能实现。现有公司事项附件仍写入本地 `MEDIA_ROOT`；任务及成果附件尚无代码实现，后端预签名 URL 和客户端直传/下载均未实现。
-- 附件业务范围、权限、文件限制、临时上传、关联、下载及清理方案已记入 `business-file-attachments`，其 tasks 均待实施。GitHub Issue 按产品负责人此前安排暂不发布，待前置事项统一完成后再发布。生产 `.env` 配置与旧本地附件盘点仍是上线前工作。详细记录见 [`COS 对象存储前置记录`](../backend/cos-storage-prerequisites.md)。
+- 业务附件代码已实现：后端生成限时上传/下载地址并校验 COS HEAD，Web 管理事件纪附件，Android 展示/下载事件纪附件并在任务创建、编辑和成果提交中上传附件。新 API 契约已加入 Swagger；旧公司事项本地 multipart 路由已退役，旧模型保留作为迁移来源。
+- OpenSpec 已标记代码实现任务完成；真实浏览器 CORS、Android 真机、权限边界、清理和生产 COS 联调仍需验证。当前本地 SQLite 无旧附件记录且 `backend/media/` 不存在，服务器状态未知；Jenkins 部署文档包含数据库/媒体备份、可重试旧附件迁移和健康检查后清理本地副本的步骤。服务器 `.env` 及定时清理配置仍是正式启用前工作。Issue 按产品负责人此前安排暂不发布。详细记录见 [`COS 对象存储接入指南`](../backend/cos-storage-prerequisites.md)。

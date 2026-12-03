@@ -6,13 +6,13 @@ Project Pandora 旨在为企业内部工作提供任务创建与派发、上级�
 
 | 模块 | 技术栈 | 目录 | 当前情况 |
 | --- | --- | --- | --- |
-| Android 正式 App | Kotlin、Jetpack Compose、Retrofit | `android/` | 工程与导航骨架已建立，业务功能待开发 |
+| Android 正式 App | Kotlin、Jetpack Compose、Retrofit | `android/` | 已有组织关系、日志评论、任务审批与工作视图；支持事项和任务附件的查看、上传与下载 |
 | Android UI 原型 | Kotlin、Jetpack Compose | `demo/` | 用于与甲方沟通和验证界面，不等同于正式 App |
-| Web 管理端 | Vue 3、Vite、Element Plus、Axios | `web/` | 管理端骨架和占位页面已建立，业务功能待开发 |
-| 后端 API | Django、Django REST Framework、SQLite | `backend/` | 服务、认证基础和 Swagger 文档已建立，业务 API 尚未实现 |
+| Web 管理端 | Vue 3、Vite、Element Plus、Axios | `web/` | 已有账号/组织、事项、审计管理；事项附件直传 COS |
+| 后端 API | Django、Django REST Framework、SQLite | `backend/` | 已有组织、日志/评论、任务/审批、通知和 COS 业务附件 API，并提供 Swagger |
 | CI/CD 与部署 | GitHub Actions、Docker Buildx、GHCR、Docker Compose | `deploy/` | 技术栈已确定，当前为占位目录，尚无可运行的 CI/CD 或部署配置 |
 
-当前阶段以需求确认和基础工程搭建为主，`demo/` 用于界面沟通，正式业务功能尚未实现。产品需求与实施计划主要记录在 `docs/requirements/` 和 `openspec/changes/`；文档中的规划功能不代表相应生产代码已经实现。SQLite 用于本地开发。
+项目正按需求逐步实现业务功能；`demo/` 用于界面沟通，不等同于正式 App。产品需求、接口和实施状态分别记录在 `docs/requirements/`、`docs/backend/` 和 `openspec/changes/`。云端 COS 凭据仍需在部署服务器单独配置，见[对象存储接入指南](docs/backend/cos-storage-prerequisites.md)。SQLite 用于本地开发。
 
 ## 快速开始
 

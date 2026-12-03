@@ -4,22 +4,24 @@
 """
 
 from drf_spectacular.utils import OpenApiParameter, extend_schema
+from django.db import transaction
 from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.response import Response
 
 from apps.accounts.audit import record_audit
 from apps.accounts.models import AdminAuditLog
+from apps.attachments.models import BusinessAttachment
+from apps.attachments.services import replace_attachment_set
 from apps.core.api import AdministratorAPIView, StandardPagination, paginated_response
 
 from .models import CompanyImportantItem
 from .serializers import (
-    AttachmentSerializer, AttachmentUploadInputSerializer, DeletedSerializer, ItemBriefSerializer,
+    ItemBriefSerializer,
     ItemCreateInputSerializer, ItemDetailSerializer, ItemSavedSerializer, ItemUpdateInputSerializer,
     OfflineInputSerializer, OfflineResultSerializer, OrderInputSerializer, OrderResultSerializer,
     PublishInputSerializer, PublishResultSerializer,
 )
-from .services import (attachment_data, create_attachment, item_brief, item_detail, item_saved,
-                       offline_item, publish_item, reorder_items)
+from .services import (item_brief, item_detail, item_saved, offline_item, publish_item, reorder_items)
 
 TAGS = ["公司重要事项"]
 AUDIT_MODULE = AdminAuditLog.Module.COMPANY_ITEMS
@@ -36,6 +38,7 @@ def audit_snapshot(item):
     return {
         "title": item.title, "summary": item.summary, "body": item.body,
         "status": item.status, "sort_order": item.sort_order,
+        "attachments": item_detail(item)["attachments"],
     }
 
 
@@ -74,13 +77,19 @@ class CompanyItemListView(AdministratorAPIView):
                    responses={201: ItemSavedSerializer})
     def post(self, request):
         values = validated(ItemCreateInputSerializer, request.data)
-        item = CompanyImportantItem.objects.create(
-            status=CompanyImportantItem.Status.DRAFT, sort_order=0, **values,
-        )
-        record_audit(
-            actor=request.user, module=AUDIT_MODULE, action="create", object_type=AUDIT_OBJECT,
-            object_id=item.pk, after=audit_snapshot(item),
-        )
+        attachment_ids = values.pop("attachment_ids", [])
+        with transaction.atomic():
+            item = CompanyImportantItem.objects.create(
+                status=CompanyImportantItem.Status.DRAFT, sort_order=0, **values,
+            )
+            replace_attachment_set(
+                parent=item, purpose=BusinessAttachment.Purpose.COMPANY_ITEM,
+                attachment_ids=attachment_ids, actor=request.user,
+            )
+            record_audit(
+                actor=request.user, module=AUDIT_MODULE, action="create", object_type=AUDIT_OBJECT,
+                object_id=item.pk, after=audit_snapshot(item),
+            )
         return Response(item_saved(item), status=201)
 
 
@@ -97,14 +106,24 @@ class CompanyItemDetailView(AdministratorAPIView):
         values = validated(ItemUpdateInputSerializer, request.data)
         if not values:
             raise ValidationError("请至少提交一个可编辑字段。")
-        before = audit_snapshot(item)
-        for field, value in values.items():
-            setattr(item, field, value)
-        item.save(update_fields=[*values.keys(), "updated_at"])
-        record_audit(
-            actor=request.user, module=AUDIT_MODULE, action="update", object_type=AUDIT_OBJECT,
-            object_id=item.pk, before=before, after=audit_snapshot(item),
-        )
+        with transaction.atomic():
+            before = audit_snapshot(item)
+            attachment_ids = values.pop("attachment_ids", None)
+            for field, value in values.items():
+                setattr(item, field, value)
+            if values:
+                item.save(update_fields=[*values.keys(), "updated_at"])
+            if attachment_ids is not None:
+                changed = replace_attachment_set(
+                    parent=item, purpose=BusinessAttachment.Purpose.COMPANY_ITEM,
+                    attachment_ids=attachment_ids, actor=request.user,
+                )["changed"]
+                if changed and not values:
+                    item.save(update_fields=["updated_at"])
+            record_audit(
+                actor=request.user, module=AUDIT_MODULE, action="update", object_type=AUDIT_OBJECT,
+                object_id=item.pk, before=before, after=audit_snapshot(item),
+            )
         return Response(item_saved(item))
 
 
@@ -173,50 +192,3 @@ class CompanyItemOrderView(AdministratorAPIView):
             after={"item_ids": values["item_ids"]},
         )
         return Response({"updated": len(items), "items": items})
-
-
-class CompanyItemAttachmentView(AdministratorAPIView):
-    serializer_class = AttachmentSerializer
-
-    @extend_schema(
-        tags=TAGS, summary="上传事项附件",
-        description="multipart/form-data，字段名 file；受大小与类型白名单限制。",
-        request=AttachmentUploadInputSerializer, responses={201: AttachmentSerializer},
-    )
-    def post(self, request, pk):
-        item = require_item(pk)
-        upload = request.FILES.get("file")
-        if upload is None:
-            raise ValidationError({"file": "请上传文件。"})
-        attachment = create_attachment(item, upload)
-        record_audit(
-            actor=request.user, module=AUDIT_MODULE, action="upload_attachment",
-            object_type="company_item_attachment", object_id=attachment.pk,
-            after={"company_item_id": item.pk, "original_name": attachment.original_name,
-                   "mime_type": attachment.mime_type, "size_bytes": attachment.size_bytes},
-        )
-        return Response(attachment_data(attachment), status=201)
-
-
-class CompanyItemAttachmentDetailView(AdministratorAPIView):
-    serializer_class = DeletedSerializer
-
-    @extend_schema(
-        tags=TAGS, summary="删除事项附件",
-        description="仅能删除当前事项下的附件；数据库记录删除成功后再清理文件。",
-        responses=DeletedSerializer,
-    )
-    def delete(self, request, pk, attachment_id):
-        item = require_item(pk)
-        attachment = item.attachments.filter(pk=attachment_id).first()
-        if attachment is None:
-            raise NotFound("附件不存在。")
-        storage, stored_name = attachment.file_key.storage, attachment.file_key.name
-        metadata = {"company_item_id": item.pk, "original_name": attachment.original_name}
-        attachment.delete()
-        storage.delete(stored_name)
-        record_audit(
-            actor=request.user, module=AUDIT_MODULE, action="delete_attachment",
-            object_type="company_item_attachment", object_id=attachment_id, before=metadata,
-        )
-        return Response({"deleted": True})
