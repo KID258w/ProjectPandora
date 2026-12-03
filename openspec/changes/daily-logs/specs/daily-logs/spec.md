@@ -142,12 +142,20 @@ Comments and replies SHALL be stored separately from the log. Adding, replying t
 - **WHEN** a user submits a blank comment or content longer than 2000 characters
 - **THEN** the server rejects the request and creates no comment
 
-### Requirement: Users can reply to comments without nested presentation
-Any user who can read a log SHALL be able to reply to an undeleted comment or reply on that same log. The response SHALL identify the reply target. The client SHALL display all comments and replies in chronological order without deeper indentation and SHALL label replies as “甲 回复 乙”. Commenting and replying SHALL NOT create notifications.
+### Requirement: Replies are grouped into their root comment floor
+Any user who can read a log SHALL be able to reply to an undeleted comment or reply on that same log. The response SHALL identify the reply target. Each top-level comment SHALL form a floor containing all of its descendant replies. The client SHALL display all descendant replies as same-level rows within the root comment's floor, in `created_at`, then `id`, ascending order; each row SHALL identify its target author as “甲 回复 乙”. Reply-to-reply relationships SHALL NOT create additional floors or deeper visual indentation. If a floor has more than three replies, the client SHALL initially show the three earliest replies and provide an expand action to reveal all replies in that floor. Commenting and replying SHALL NOT create notifications.
 
 #### Scenario: User replies to a comment or a reply
 - **WHEN** a user replies to an undeleted comment or reply belonging to a readable log
-- **THEN** the system stores the reply relationship, shows the target author's display name, and displays the reply flat in chronological order
+- **THEN** the system stores the reply relationship, shows the target author's display name, and places the reply under its root comment floor
+
+#### Scenario: User replies to a reply
+- **WHEN** a user replies to an undeleted reply in a visible floor
+- **THEN** the new reply appears as a same-level row in the same root comment floor, preserves its `reply_to` relationship, and identifies the parent author's display name
+
+#### Scenario: User expands a floor with many replies
+- **WHEN** a floor contains more than three replies and the user taps its expand control
+- **THEN** the client reveals every reply in chronological order as same-level rows while preserving each reply target label
 
 #### Scenario: User replies to an inaccessible, cross-log, or deleted target
 - **WHEN** a user submits a reply whose target is outside the current log, unreadable, or deleted

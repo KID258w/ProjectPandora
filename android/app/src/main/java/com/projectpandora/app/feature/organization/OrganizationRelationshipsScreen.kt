@@ -19,8 +19,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,6 +48,7 @@ import com.projectpandora.app.ui.theme.PandoraColors as C
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val ROOT = "api/v1/app/"
@@ -70,6 +73,9 @@ fun OrganizationRelationshipsScreen(
     var error by remember { mutableStateOf("") }
     var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
     var retry by remember { mutableIntStateOf(0) }
+    val avatarCache = remember { mutableStateMapOf<Long, ByteArray?>() }
+    val avatarRequests = remember { mutableStateMapOf<Long, Boolean>() }
+    val avatarScope = rememberCoroutineScope()
 
     LaunchedEffect(keyword, retry) {
         loading = true
@@ -84,6 +90,35 @@ fun OrganizationRelationshipsScreen(
             error = failure.businessMessage()
         } finally {
             loading = false
+        }
+    }
+
+    val roots = tree?.array("roots").orEmpty()
+    val visibleAvatarIds = visibleMemberAvatarIds(roots, expanded)
+    LaunchedEffect(api, visibleAvatarIds, retry) {
+        val idsToLoad = visibleAvatarIds.filter { id ->
+            id !in avatarCache && avatarRequests[id] != true
+        }
+        idsToLoad.forEach { memberId ->
+            avatarRequests[memberId] = true
+            avatarScope.launch {
+                try {
+                    val response = api.getBody(ROOT + "organization/members/$memberId/avatar/")
+                    if (response.isSuccessful) {
+                        withContext(Dispatchers.IO) { response.body()?.use { it.bytes() } }
+                            ?.let { avatarCache[memberId] = it }
+                    } else {
+                        response.errorBody()?.close()
+                        if (response.code() == 404) avatarCache[memberId] = null
+                    }
+                } catch (failure: CancellationException) {
+                    throw failure
+                } catch (_: Exception) {
+                    // Keep transient failures uncached so a later retry can fetch the image.
+                } finally {
+                    avatarRequests.remove(memberId)
+                }
+            }
         }
     }
 
@@ -102,17 +137,16 @@ fun OrganizationRelationshipsScreen(
             Note(error)
             androidx.compose.material3.TextButton(onClick = { retry++ }) { Text("重试") }
         }
-        val roots = tree?.array("roots").orEmpty()
         if (!loading && error.isBlank() && roots.isEmpty()) {
             Note(if (keyword.isBlank()) "当前没有可显示的组织关系。" else "没有找到匹配的姓名或职位。")
         }
         roots.forEach { node ->
             OrganizationTreeNode(
-                api = api,
                 node = node,
                 depth = 0,
                 expanded = expanded,
                 showOrganizationDetails = keyword.isNotBlank(),
+                avatarCache = avatarCache,
                 onToggle = { key -> expanded = if (key in expanded) expanded - key else expanded + key },
                 onOpenMember = onOpenMember,
             )
@@ -124,11 +158,11 @@ fun OrganizationRelationshipsScreen(
 
 @Composable
 private fun OrganizationTreeNode(
-    api: BusinessApi,
     node: JsonObject,
     depth: Int,
     expanded: Set<String>,
     showOrganizationDetails: Boolean,
+    avatarCache: Map<Long, ByteArray?>,
     onToggle: (String) -> Unit,
     onOpenMember: (Long) -> Unit,
 ) {
@@ -160,7 +194,7 @@ private fun OrganizationTreeNode(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (isPerson) OrganizationTreeMemberAvatar(api, node.long("id"), title)
+        if (isPerson) OrganizationTreeMemberAvatar(node.long("id"), title, avatarCache)
         Column(Modifier.weight(1f)) {
             Text(title, color = C.Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
             if (!isPerson) Text(unitType, color = C.Muted, fontSize = 11.sp)
@@ -184,30 +218,26 @@ private fun OrganizationTreeNode(
     }
     if (isExpanded) {
         children.forEach { child ->
-            OrganizationTreeNode(api, child, depth + 1, expanded, showOrganizationDetails, onToggle, onOpenMember)
+            OrganizationTreeNode(child, depth + 1, expanded, showOrganizationDetails, avatarCache, onToggle, onOpenMember)
         }
     }
 }
 
 private fun nodeKey(node: JsonObject): String = "${node.string("node_type")}:${node.long("id")}"
 
-@Composable
-private fun OrganizationTreeMemberAvatar(api: BusinessApi, memberId: Long, name: String) {
-    var avatarBytes by remember(memberId) { mutableStateOf<ByteArray?>(null) }
-    LaunchedEffect(api, memberId) {
-        try {
-            val response = api.getBody(ROOT + "organization/members/$memberId/avatar/")
-            avatarBytes = if (response.isSuccessful) {
-                withContext(Dispatchers.IO) { response.body()?.use { it.bytes() } }
-            } else {
-                response.errorBody()?.close()
-                null
-            }
-        } catch (failure: CancellationException) {
-            throw failure
-        } catch (_: Exception) {
-            avatarBytes = null
+private fun visibleMemberAvatarIds(roots: List<JsonObject>, expanded: Set<String>): List<Long> {
+    val ids = linkedSetOf<Long>()
+    fun visit(node: JsonObject) {
+        if (node.string("node_type") == "person") {
+            node.long("id").takeIf { it > 0L }?.let(ids::add)
         }
+        if (nodeKey(node) in expanded) node.array("children").forEach(::visit)
     }
-    ReadOnlyProfileAvatar(name, avatarBytes, size = 38.dp)
+    roots.forEach(::visit)
+    return ids.toList()
+}
+
+@Composable
+private fun OrganizationTreeMemberAvatar(memberId: Long, name: String, avatarCache: Map<Long, ByteArray?>) {
+    ReadOnlyProfileAvatar(name, avatarCache[memberId], size = 38.dp)
 }

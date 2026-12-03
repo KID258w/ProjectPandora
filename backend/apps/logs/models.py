@@ -37,7 +37,12 @@ class DailyLogTag(models.Model):
 class DailyLogComment(models.Model):
     daily_log = models.ForeignKey(DailyLog, on_delete=models.CASCADE, related_name="comments")
     author = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="daily_log_comments")
+    parent_comment = models.ForeignKey(
+        "self", null=True, blank=True, on_delete=models.PROTECT, related_name="replies",
+    )
     content = models.TextField()
+    is_deleted = models.BooleanField(default=False)
+    deleted_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

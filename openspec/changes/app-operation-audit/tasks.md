@@ -6,7 +6,7 @@
 - [x] 1.4 Add backend tests for event coverage, snapshot accuracy, atomicity, redaction and failure paths.
 - [x] 1.5 Preserve tag association IDs and operation-time names in App audit before/after snapshots, and resolve legacy numeric-only values on read.
 - [x] 1.6 Preserve task assignee IDs and operation-time names in App audit before/after snapshots, and resolve legacy numeric-only values on read.
-- [ ] 1.7 Record successful log replies with their reply target and record an employee's own comment/reply deletion with the pre-delete content and deletion result.
+- [x] 1.7 Record successful log replies with their reply target and record an employee's own comment/reply deletion with the pre-delete content and deletion result.
 
 ## 2. Administrator API
 
@@ -43,3 +43,13 @@
 - 路由审查：仅增加受管理员路由保护的员工 App 操作记录页面；未增加任务/日志浏览、写入、导出或恢复入口。
 - OpenSpec 严格校验：未完成，npm registry 域名解析失败（`ENOTFOUND`）。
 - 真实 API 联调：随后端 PR #36 合入 `dev` 后完成；后端实现已包含该 PR。
+
+## Comment reply/deletion implementation verification (2026-12-03)
+
+- `python manage.py check` - passed.
+- `python manage.py makemigrations --check --dry-run` - passed.
+- `python manage.py spectacular --file <temporary-path> --validate` - passed; the App log comment endpoints are present in OpenAPI.
+- `:app:compileDebugKotlin` - passed.
+- `openspec validate app-operation-audit --strict` - passed.
+- `git diff --check` - passed.
+- Feature tests were not run in this implementation pass.

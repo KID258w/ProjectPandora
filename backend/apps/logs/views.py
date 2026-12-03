@@ -18,6 +18,7 @@ from apps.tags.services import validate_tag_ids
 from .models import DailyLog, DailyLogComment, DailyLogTag
 from .serializers import (LogCalendarSerializer, LogDetailSerializer, LogListSerializer,
                           LogMineSerializer, LogSavedSerializer, LogViewerSerializer,
+                          LogCommentDeleteSerializer, LogCommentPageSerializer,
                           LogCommentSerializer)
 
 
@@ -155,14 +156,30 @@ class LogDetailView(BusinessAPIView):
 
 
 class LogCommentInputSerializer(StrictInputMixin, serializers.Serializer):
-    content = serializers.CharField(max_length=2000, allow_blank=False, trim_whitespace=True)
+    content = serializers.CharField(
+        max_length=2000, allow_blank=False, trim_whitespace=True,
+        help_text="评论正文，去除首尾空格后必填，长度 1–2000 个字符。",
+    )
+    reply_to_id = serializers.IntegerField(
+        required=False, allow_null=True, min_value=1,
+        help_text="可选回复目标评论 ID；省略或为 null 时创建主评论。目标须属于当前日志且未删除。",
+    )
 
 
-def log_comment_data(comment, log):
+def log_comment_data(comment, log, viewer_id):
     author = comment.author
+    parent = comment.parent_comment
+    content = None if comment.is_deleted else comment.content
     return {
         "id": comment.pk,
-        "content": comment.content,
+        "content": content,
+        "reply_to": ({
+            "id": parent.pk,
+            "display_name": parent.author.display_name or parent.author.username,
+            "is_deleted": parent.is_deleted,
+        } if parent else None),
+        "is_deleted": comment.is_deleted,
+        "can_delete": comment.author_id == viewer_id and not comment.is_deleted,
         "author": {
             "id": author.pk,
             "display_name": author.display_name or author.username,
@@ -179,17 +196,35 @@ class LogCommentListCreateView(BusinessAPIView):
     serializer_class = LogCommentSerializer
     pagination_class = StandardPagination
 
-    @extend_schema(tags=["App 日志"], summary="查看当前可见日志的评论")
+    @extend_schema(
+        tags=["App 日志"], summary="查看当前可见日志的评论",
+        description=(
+            "按创建时间和 ID 升序分页返回评论与回复行；App 以主评论分楼，并按 reply_to 显示嵌套回复，"
+            "超过三条回复的楼层可展开。已删除评论保留占位，正文为 null；reply_to 提供回复目标作者及删除状态，"
+            "can_delete 表示当前账号是否可删除该条评论。"
+        ),
+        operation_id="app_log_comments_list", responses={200: LogCommentPageSerializer},
+    )
     def get(self, request, pk):
         log = visible_log(request, pk)
         comments = DailyLogComment.objects.filter(daily_log=log).select_related(
             "author", "author__department", "author__team",
+            "parent_comment", "parent_comment__author",
         )
-        return paginated_response(self, request, comments, lambda rows: [log_comment_data(row, log) for row in rows])
+        return paginated_response(
+            self, request, comments,
+            lambda rows: [log_comment_data(row, log, request.user.pk) for row in rows],
+        )
 
     @extend_schema(
         tags=["App 日志"],
         summary="评论当前可见的日志",
+        description=(
+            "仅可评论当前账号有权读取的日志。省略 reply_to_id 或传 null 创建主评论；传 ID 创建针对该目标的回复，"
+            "目标必须属于同一日志且未删除；App 将回复放在该目标的根评论楼层并按父子关系展示。"
+            "评论与回复不修改日志正文或更新时间，也不发送通知。"
+        ),
+        operation_id="app_log_comments_create",
         request=LogCommentInputSerializer,
         responses={201: LogCommentSerializer},
     )
@@ -198,20 +233,74 @@ class LogCommentListCreateView(BusinessAPIView):
         form = LogCommentInputSerializer(data=request.data)
         form.is_valid(raise_exception=True)
         with transaction.atomic():
+            parent = None
+            reply_to_id = form.validated_data.get("reply_to_id")
+            if reply_to_id is not None:
+                parent = DailyLogComment.objects.select_for_update().select_related("author").filter(
+                    pk=reply_to_id, daily_log=log,
+                ).first()
+                if parent is None:
+                    raise ValidationError({"reply_to_id": "回复目标不存在或不属于当前日志。"})
+                if parent.is_deleted:
+                    raise ValidationError({"reply_to_id": "不能回复已删除的评论。"})
             comment = DailyLogComment.objects.create(
                 daily_log=log,
                 author=request.user,
                 content=form.validated_data["content"],
+                parent_comment=parent,
             )
+            after = {"content": comment.content}
+            if parent is not None:
+                after.update({
+                    "reply_to_id": parent.pk,
+                    "reply_to_author_name": parent.author.display_name or parent.author.username,
+                })
             record_app_operation(
                 actor=request.user, module=AppOperationAuditLog.Module.LOGS, action="comment",
                 object_type="daily_log_comment", object_id=comment.pk, object_label=str(log.log_date),
-                before={}, after={"content": comment.content},
+                before={}, after=after,
             )
         comment = DailyLogComment.objects.select_related(
-            "author", "author__department", "author__team",
+            "author", "author__department", "author__team", "parent_comment", "parent_comment__author",
         ).get(pk=comment.pk)
-        return Response(log_comment_data(comment, log), status=201)
+        return Response(log_comment_data(comment, log, request.user.pk), status=201)
+
+
+class LogCommentDeleteView(BusinessAPIView):
+    serializer_class = LogCommentDeleteSerializer
+
+    @extend_schema(
+        tags=["App 日志"], summary="删除本人发布的评论或回复",
+        description=(
+            "仅评论作者可删除自己的评论或回复。删除采用幂等软删除：清空正文、保留记录和已有回复，"
+            "并在同一事务中写入包含删除前正文和删除结果的 App 操作审计。"
+        ),
+        operation_id="app_log_comment_delete", responses={200: LogCommentDeleteSerializer},
+    )
+    def delete(self, request, pk, comment_id):
+        log = visible_log(request, pk)
+        with transaction.atomic():
+            comment = DailyLogComment.objects.select_for_update().filter(
+                pk=comment_id, daily_log=log,
+            ).first()
+            if comment is None:
+                raise NotFound("评论不存在。")
+            if comment.author_id != request.user.pk:
+                raise PermissionDenied("只能删除自己发布的评论或回复。")
+            if not comment.is_deleted:
+                before_content = comment.content
+                deleted_at = timezone.now()
+                comment.content = ""
+                comment.is_deleted = True
+                comment.deleted_at = deleted_at
+                comment.save(update_fields=["content", "is_deleted", "deleted_at"])
+                record_app_operation(
+                    actor=request.user, module=AppOperationAuditLog.Module.LOGS, action="delete_comment",
+                    object_type="daily_log_comment", object_id=comment.pk, object_label=str(log.log_date),
+                    before={"content": before_content, "is_deleted": False},
+                    after={"content": None, "is_deleted": True, "deleted_at": deleted_at},
+                )
+        return Response({"id": comment.pk, "is_deleted": True})
 
 
 class LogMineView(BusinessAPIView):

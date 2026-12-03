@@ -6,8 +6,8 @@
 - [x] 1.4 Implement manager subordinate-log queries for submitted records only, scoped through the organization hierarchy.
 - [ ] 1.5 Ensure the log API and editor contain only completed work for the selected log date and optional next-day plan; omit task and issue/risk fields. Backend API complete; Android editor pending.
 - [x] 1.6 Add the separate `DailyLogComment` entity and migration, plus visibility-scoped comment list/create APIs with commenter profile and log-author marker.
-- [ ] 1.7 Extend comments with a self-referencing reply target and soft-delete state; validate same-log, undeleted reply targets and return flat chronological comment/reply data.
-- [ ] 1.8 Add author-only comment/reply deletion API; retain deleted placeholders and existing replies, reject new replies to deleted targets, and write before/after values to App operation audit.
+- [x] 1.7 Extend comments with a self-referencing reply target and soft-delete state; validate same-log, undeleted reply targets and return chronological comment/reply data with reply targets.
+- [x] 1.8 Add author-only comment/reply deletion API; retain deleted placeholders and existing replies, reject new replies to deleted targets, and write before/after values to App operation audit.
 
 ## 2. Android workflows
 
@@ -18,7 +18,7 @@
 - [x] 2.5 Refine selected-date actions: show plus for empty/draft personal dates, open submitted logs in detail first with a conditional Modify action, and replace text year/month fields with side-by-side vertical wheels.
 - [x] 2.6 Hide the main bottom navigation while a log editor or read-only detail is open, then restore it on return to the calendar.
 - [x] 2.7 Show the comment list immediately after log detail, add a fixed input-style entry that opens the comment form, and keep the conditional fixed Modify action; display commenter role and the “日志本人” label.
-- [ ] 2.8 Add flat replies with “A 回复 B” labels, own-comment delete actions and deleted placeholders; preserve existing replies and do not send comment notifications.
+- [x] 2.8 Group all descendant replies as same-level rows under their root comment floor in chronological order, label reply targets, collapse floors with more than three replies, and support own-comment deletion with retained placeholders and no notifications.
 
 ## 3. Integration and verification
 
@@ -41,3 +41,13 @@
 - `:app:compileDebugAndroidTestKotlin` — passed (source compilation only; test cases were not run).
 - `openspec validate daily-logs --strict` — passed.
 - `git diff --check` — passed; Git reported only existing LF-to-CRLF normalization warnings.
+
+## 6. Comment replies and deletion implementation verification (2026-12-03)
+
+- `python manage.py check` - passed.
+- `python manage.py makemigrations --check --dry-run` - passed; no model changes are missing migrations.
+- `python manage.py spectacular --file <temporary-path> --validate` - passed; GET/POST comments and DELETE comment routes include their request/response schemas.
+- `:app:compileDebugKotlin` - passed.
+- `openspec validate daily-logs --strict` and `openspec validate app-operation-audit --strict` - passed.
+- `git diff --check` - passed.
+- Feature tests and the end-to-end scenario remain unchecked; tests were not run in this implementation pass.

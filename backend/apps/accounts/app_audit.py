@@ -27,7 +27,10 @@ ALLOWED_VALUE_FIELDS = {
         "approval_round", "cancellation_reason", "content", "comment",
         "completion_note", "materials_note", "review_status", "review_comment",
     }),
-    Module.LOGS: frozenset({"log_date", "completed_work", "next_day_plan", "tag_ids", "status", "content"}),
+    Module.LOGS: frozenset({
+        "log_date", "completed_work", "next_day_plan", "tag_ids", "status", "content",
+        "reply_to_id", "reply_to_author_name", "is_deleted", "deleted_at",
+    }),
     Module.TAGS: frozenset({"name", "color", "is_active"}),
 }
 

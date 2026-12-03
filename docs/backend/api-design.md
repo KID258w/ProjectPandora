@@ -6,7 +6,7 @@
 
 > **员工 App 操作审计（Issue #30 已实现）**：独立记录 App 成功登录和成功写操作，保存任务、日志等允许恢复的变更前后值，并由 Web 管理员只读核查；与已实现的 Web 管理员操作审计分开，契约见 2.2 节。
 
-> **Issue #20 后端实施更新**：`/api/v1/app/logs/`、`logs/calendar/`、`logs/{id}/`、`logs/{id}/comments/`、`logs/mine/{log_date}/`、`logs/mine/{log_date}/submit/`、`log-viewers/` 与 `tags/` 已实现。日期窗口按服务端 `TIME_ZONE` 的自然日计算。日志列表对本人可返回草稿，对下属只返回已提交；日历标记仅包含已提交。可查看日志的 App 用户可读取和添加评论，评论与日志正文分开保存。本次需求计划扩展评论回复、评论者本人软删除和操作审计，见 3.3 节；该扩展尚未实现。创始人创建标签时提交预设颜色，启用标签可修改名称和颜色；改色同步影响已有任务、日志及任务条颜色。启用名称冲突返回 `409`，删除为不可逆停用。首页最近五篇已提交日志通过 `apps.logs.services.recent_submitted_logs` 提供数据源，首页聚合接口属于 Issue #22。
+> **Issue #20 后端实施更新**：`/api/v1/app/logs/`、`logs/calendar/`、`logs/{id}/`、`logs/{id}/comments/`、`logs/{id}/comments/{comment_id}/`、`logs/mine/{log_date}/`、`logs/mine/{log_date}/submit/`、`log-viewers/` 与 `tags/` 已实现。评论 API 按创建时间和 ID 升序返回评论与回复行；App 将每条主评论显示为楼层，所有回复及回复的回复都在对应楼层内同级平铺显示，超过 3 条回复时可展开。回复、删除审计与业务操作同事务写入，接口契约已纳入 `/api/docs/`。日志可见范围、日期窗口和标签规则见 3.3 节；首页最近五篇已提交日志通过 `apps.logs.services.recent_submitted_logs` 提供数据源，首页聚合接口属于 Issue #22。
 
 > **Issue #21 后端实施更新**：第 3.2、4.4 节所列任务、审批、进展、提交/验收、取消、组织候选人与站内通知接口已实现。任务创建、进展和完成提交返回 `201`，其他写操作返回 `200`。任务摘要和详情增加可空的 `estimated_start_at`，表示预计开始时间；普通及下属任务列表支持按预计开始日期与截止日期的起止范围筛选，日期边界均包含在内。未填写预计开始时间的任务不匹配预计开始日期范围筛选。默认仅返回活动任务。通知列表只读取，不自动标记已读；用户点击单条通知时，客户端将该通知 ID 送至 `mark-read/`；打开或浏览通知列表不会自动标记已读。任务详情返回创建人/负责人、状态、标签、审批历史、进展和提交记录；无权访问的详情返回 `404`。任务定义变更历史不保存密码等身份资料。
 
@@ -72,7 +72,7 @@ App 可分别提交或同时提交个人资料字段。一次请求含多个字�
 | 员工筛选/详情/调整 | `GET /api/v1/admin/users/`、`GET, PATCH /api/v1/admin/users/{id}/` |
 | 管理操作审计 | `GET /api/v1/admin/audit-logs/` |
 | App 个人资料、头像与密码 | `GET, PATCH /api/v1/app/me/`、`GET, PUT /api/v1/app/me/avatar/`、`POST /api/v1/app/me/password/` |
-| App 日志与授权查看对象 | `GET /api/v1/app/logs/`、`GET /api/v1/app/logs/calendar/`、`GET /api/v1/app/logs/{id}/`、`GET, POST /api/v1/app/logs/{id}/comments/`、**待实现** `DELETE /api/v1/app/logs/{id}/comments/{comment_id}/`、`GET, PUT /api/v1/app/logs/mine/{log_date}/`、`POST /api/v1/app/logs/mine/{log_date}/submit/`、`GET /api/v1/app/log-viewers/` |
+| App 日志与授权查看对象 | `GET /api/v1/app/logs/`、`GET /api/v1/app/logs/calendar/`、`GET /api/v1/app/logs/{id}/`、`GET, POST /api/v1/app/logs/{id}/comments/`、`DELETE /api/v1/app/logs/{id}/comments/{comment_id}/`、`GET, PUT /api/v1/app/logs/mine/{log_date}/`、`POST /api/v1/app/logs/mine/{log_date}/submit/`、`GET /api/v1/app/log-viewers/` |
 | App 标签 | `GET, POST /api/v1/app/tags/`、`PATCH, DELETE /api/v1/app/tags/{id}/` |
 | App 任务、审批及历史 | `GET, POST /api/v1/app/tasks/`、`GET /api/v1/app/tasks/pinned/`、`POST, DELETE /api/v1/app/tasks/{id}/pin/`、`GET /api/v1/app/tasks/subordinates/`、`GET, PATCH /api/v1/app/tasks/{id}/`、`GET /api/v1/app/tasks/{id}/history/`、`GET /api/v1/app/task-approvals/inbox/`、`GET /api/v1/app/task-approvals/outbox/`，以及第 3.2 节所列操作路径 |
 | App 任务通知和人员选择 | `GET /api/v1/app/notifications/`、`GET /api/v1/app/notifications/unread-count/`、`POST /api/v1/app/notifications/mark-read/`、`GET /api/v1/app/organization/assignable-users/`、`GET /api/v1/app/organization/visible-subordinates/` |
@@ -170,9 +170,9 @@ Issue #1 的账号创建对齐已实现：`POST /api/v1/admin/users/` 使用 `us
 
 员工 App 操作审计独立于 `GET /api/v1/admin/audit-logs/`：后者只返回 Web 管理员的管理操作。新接口只向有效的 Web 管理员令牌开放，不向业务 App 用户开放，不提供新增、修改、删除或恢复审计记录的接口。
 
-系统在成功登录后及成功提交受支持的 App 状态变更后记录操作；写操作的业务变更与审计记录在同一数据库事务中提交，审计写入失败时业务变更一起回滚。现有审计事件范围为个人资料/头像/密码变更、任务及审批/进度/验收操作、日志创建/保存/提交/编辑/评论，以及创始人标签创建/修改/停用。本次待实现扩展增加日志回复和本人删评；回复记录 `reply_to_id` 和操作时目标评论人名称，删评记录删除前的评论内容及删除结果。失败操作、只读请求、无实际变更的重复保存、个人重点排序和通知已读不记录。
+系统在成功登录后及成功提交受支持的 App 状态变更后记录操作；写操作的业务变更与审计记录在同一数据库事务中提交，审计写入失败时业务变更一起回滚。审计事件范围包括个人资料/头像/密码变更、任务及审批/进度/验收操作、日志创建/保存/提交/编辑/评论/回复/本人删评，以及创始人标签创建/修改/停用。回复记录 `reply_to_id` 和操作时目标评论人名称；删评保存删除前正文及 `is_deleted` 状态变更。失败操作、只读请求、无实际变更的重复保存、个人重点排序和通知已读不记录。
 
-`module` 取值：`auth`、`profile`、`tasks`、`logs`、`tags`。`action` 已有取值包括 `login`、`create`、`update`、`resubmit`、`approve`、`return`、`progress`、`submit`、`accept`、`cancel`、`comment`、`deactivate`；本次待实现扩展新增 `delete_comment`。新建评论和回复均使用 `comment`；删除本人评论或回复使用 `delete_comment`。
+`module` 取值：`auth`、`profile`、`tasks`、`logs`、`tags`。`action` 包括 `login`、`create`、`update`、`resubmit`、`approve`、`return`、`progress`、`submit`、`accept`、`cancel`、`comment`、`delete_comment`、`deactivate`。新建评论和回复均使用 `comment`；删除本人评论或回复使用 `delete_comment`。
 
 #### GET /api/v1/admin/app-operation-logs/
 
@@ -349,15 +349,15 @@ Content-Type: application/json
 | `GET /api/v1/app/logs/calendar/` | 按 `year`、`month` 返回本人或选中查看对象已提交日志的日期标记 |
 | `GET /api/v1/app/logs/` | 查询本人历史日志或有权查看的下属日志；按用户/日期筛选 |
 | `GET /api/v1/app/logs/{id}/` | 查看日志内容及全部标签名称/颜色；管理者只读且只能查看已提交日志 |
-| `GET /api/v1/app/logs/{id}/comments/` | 已有评论列表接口；本次待扩展为按创建时间升序返回评论和回复、删除占位，沿用日志本身的可见范围 |
-| `POST /api/v1/app/logs/{id}/comments/` | 已有新增评论接口；本次待扩展可选 `reply_to_id`，指向同一日志中未删除的评论/回复 |
-| `DELETE /api/v1/app/logs/{id}/comments/{comment_id}/` | **本次需求待实现**；仅评论作者可软删除自己的评论或回复，其他用户无删评权限 |
+| `GET /api/v1/app/logs/{id}/comments/` | 分页返回按创建时间、ID 升序排列的评论与回复行；App 按根评论组织楼层，楼层内的回复同级平铺显示 |
+| `POST /api/v1/app/logs/{id}/comments/` | 新增评论；可选 `reply_to_id` 指向同一日志中未删除的评论/回复 |
+| `DELETE /api/v1/app/logs/{id}/comments/{comment_id}/` | 仅作者可软删除自己的评论或回复；保留占位和已有回复 |
 | `GET /api/v1/app/logs/mine/{log_date}/` | 获取本人指定日期日志（含草稿及标签）；未创建时返回空表单态，并返回是否可编辑 |
 | `PUT /api/v1/app/logs/mine/{log_date}/` | 新建或更新本人指定日期唯一日志，可选提交 `tag_ids`；只允许今天、昨天或前天 |
 | `POST /api/v1/app/logs/mine/{log_date}/submit/` | 提交本人指定日期日志；只允许今天、昨天或前天 |
 | `GET /api/v1/app/log-viewers/` | 返回当前用户可选择查看的下属，支持姓名、团队或部门关键词搜索 |
 
-建议日志请求字段：`completed_work`（提交必填）、`next_day_plan`（可选）、`tag_ids`（可选标签 ID 数组）。MVP 不提供关联任务、问题与风险字段、附件和日志正文关键字搜索；标签选择器按标签名称搜索，不提供日志标签筛选。每人每天最多一条。作者可新建、修改及提交业务时区内今天、昨天和前天的日志；该窗口按自然日滚动，不是滚动 72 小时，超过前天的日期及未来日期拒绝修改正文并只读展示。读取本人历史记录仍允许。管理者查询草稿与无日志日期时不应泄露草稿内容；管理者不能修改日志正文，但在本次待实现的扩展中可评论和回复授权范围内的已提交日志。详情返回标签关联名称和颜色；已停用标签不标明状态。更新中省略 `tag_ids` 表示不改关联，空数组表示清空；保存时仅保留已有关系并新增/移除差异。评论长度为 1–2000 个字符；本次待实现的扩展要求评论和回复列表按创建时间升序平铺显示，回复项标明 `reply_to` 用户；日志作者评论额外标记 `is_log_author=true`。只有评论者本人能删除自己的评论或回复；删除为软删除，接口不返回已删除正文并以 `is_deleted=true` 表示占位，已有回复保留且不能再直接回复已删除目标。评论不可编辑、不触发通知，也不修改日志正文、状态或 `updated_at`。
+建议日志请求字段：`completed_work`（提交必填）、`next_day_plan`（可选）、`tag_ids`（可选标签 ID 数组）。MVP 不提供关联任务、问题与风险字段、附件和日志正文关键字搜索；标签选择器按标签名称搜索，不提供日志标签筛选。每人每天最多一条。作者可新建、修改及提交业务时区内今天、昨天和前天的日志；超过前天的日期及未来日期拒绝修改正文并只读展示。管理者不能修改日志正文，但可评论和回复授权范围内的已提交日志。API 按创建时间、ID 升序返回评论和回复行；App 将主评论作为楼层，楼层内的所有后代回复同级平铺并标明回复对象，不按回复链增加缩进；每层超过 3 条回复时默认显示最早的 3 条，可展开查看全部。`can_delete` 表示当前账号能否删除该评论。评论作者可软删除自己的评论或回复，列表保留占位和既有回复，不返回删除正文，也不允许再直接回复已删除目标。评论不可编辑、不触发通知，也不修改日志正文、状态或 `updated_at`。
 
 ### 3.4 月、周、日工作视图
 
@@ -2677,9 +2677,9 @@ Issue2 不提供 `POST /api/v1/admin/users/{id}/reset-password/`。员工密码�
 
 #### GET /api/v1/app/logs/301/comments/?page=1&page_size=20
 
-本节中 `reply_to`、`is_deleted`、回复列表行为与下方 DELETE 接口属于本次待实现的评论功能扩展；当前已实现的 GET/POST 只支持基础评论读取与新增。
+评论响应包含 `reply_to`、`is_deleted` 和 `can_delete`。API 评论与回复按创建时间、ID 升序分页返回；App 以主评论分楼，楼层内所有回复同级平铺显示，超过 3 条回复时默认收起多余内容。已删除记录仍返回为占位，分页 `count` 包含占位记录。
 
-仅当前有权读取父日志的 App 用户可读取评论。日志作者可读取本人日志的评论；其他人员仅可读取自己授权范围内的已提交日志评论。评论和回复按创建时间、ID 升序分页返回；已删除记录仍返回为占位，分页 `count` 包含占位记录。读取草稿评论时只有日志作者能通过现有本人日志权限访问。
+仅当前有权读取父日志的 App 用户可读取评论。日志作者可读取本人日志的评论；其他人员仅可读取自己授权范围内的已提交日志评论。接口将评论和回复按创建时间、ID 升序分页返回，已删除记录保留为占位且计入 `count`；App 按根评论组织楼层，并在楼层内按该顺序同级平铺所有后代回复。回复目标关系仍由 `reply_to` 表示，用于显示“回复某人”，不用于增加视觉缩进层级。读取草稿评论时只有日志作者能通过现有本人日志权限访问；`can_delete=true` 仅表示当前登录用户是该条未删除评论的作者。
 
 **请求：** 无 JSON 请求体；支持 `page`、`page_size` 分页参数。
 
@@ -2699,6 +2699,7 @@ Issue2 不提供 `POST /api/v1/admin/users/{id}/reset-password/`。员工密码�
         "content": "辛苦了，客户反馈已经同步到项目群。",
         "reply_to": null,
         "is_deleted": false,
+        "can_delete": false,
         "author": {
           "id": 31,
           "display_name": "李组长",
@@ -2718,6 +2719,7 @@ Issue2 不提供 `POST /api/v1/admin/users/{id}/reset-password/`。员工密码�
           "is_deleted": false
         },
         "is_deleted": false,
+        "can_delete": false,
         "author": {
           "id": 42,
           "display_name": "王同事",
@@ -2734,11 +2736,11 @@ Issue2 不提供 `POST /api/v1/admin/users/{id}/reset-password/`。员工密码�
 }
 ```
 
-`is_log_author=true` 表示评论由该日志作者发布，App 将该评论标记为“日志本人”。`reply_to` 为 `null` 表示主评论；否则包含被回复评论/回复的 ID、目标作者显示名及删除状态，供 App 平铺显示“回复目标姓名”。`is_deleted=true` 时 `content` 为 `null`，App 显示“该评论已删除”；作者信息与回复关系仍返回以保留对话上下文。评论人姓名、业务职位及当前部门/团队由用户资料返回；不会返回手机号或身份证号。
+`is_log_author=true` 表示评论由该日志作者发布，App 将该评论标记为“日志本人”。`reply_to` 为 `null` 表示主评论；否则包含被回复评论/回复的 ID、目标作者显示名及删除状态。App 以每条主评论作为楼层，将该楼层的全部后代回复按创建时间、ID 升序同级平铺；回复仍可继续回复，客户端显示“甲 回复 乙”以标明目标，不按回复链增加缩进。某楼层超过 3 条回复时默认展示最早的 3 条，用户可展开全部。`is_deleted=true` 时 `content` 为 `null`，App 显示“该评论已删除”；作者信息与回复关系仍返回以保留对话上下文。`can_delete=true` 仅对当前登录用户自己的未删除评论返回。评论人姓名、业务职位及当前部门/团队由用户资料返回；不会返回手机号或身份证号。
 
 #### POST /api/v1/app/logs/301/comments/
 
-日志作者和当前权限范围内能读取该日志的 App 用户都可以评论或回复。请求可选传 `reply_to_id`；省略或传 `null` 时创建主评论，传 ID 时创建对目标评论或回复的平铺回复。目标必须属于同一日志且未删除。下属草稿和越权日志仍按现有日志可见性规则拒绝访问。评论与日志正文分开保存，不受日志正文三日编辑窗口限制，不改变日志状态或更新时间；评论不可编辑。评论创建和回复不触发通知。
+日志作者和当前权限范围内能读取该日志的 App 用户都可以评论或回复。请求可选传 `reply_to_id`；省略或传 `null` 时创建主评论，传 ID 时创建对目标评论或回复的回复。目标必须属于同一日志且未删除，否则返回 `400`。App 将所有后代回复放在被回复对象所属的根评论楼层内，按创建时间、ID 升序同级平铺；`reply_to` 用于标明具体回复对象。下属草稿和越权日志仍按现有日志可见性规则拒绝访问。评论与日志正文分开保存，不受日志正文三日编辑窗口限制，不改变日志状态或更新时间；评论不可编辑。评论创建和回复不触发通知。
 
 **请求 JSON**
 
@@ -2766,6 +2768,7 @@ Issue2 不提供 `POST /api/v1/admin/users/{id}/reset-password/`。员工密码�
       "is_deleted": false
     },
     "is_deleted": false,
+    "can_delete": true,
     "author": {
       "id": 42,
       "display_name": "王同事",
