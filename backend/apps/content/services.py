@@ -3,12 +3,14 @@
 规则集中在服务层，管理端与 App 端共用同一数据出口，避免两边校验不一致。
 """
 
-from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
-from .models import CompanyImportantItem, CompanyItemAttachment
+from apps.attachments.models import BusinessAttachment
+from apps.attachments.services import attachments_for
+
+from .models import CompanyImportantItem
 
 MAX_PUBLISHED_ITEMS = 10
 HOME_PREVIEW_ITEMS = 5
@@ -37,6 +39,7 @@ def item_saved(item):
     return {
         "id": item.pk, "title": item.title, "summary": item.summary, "body": item.body,
         "status": item.status, "sort_order": item.sort_order,
+        "attachments": attachments_for(item, BusinessAttachment.Purpose.COMPANY_ITEM),
         "created_at": item.created_at, "updated_at": item.updated_at,
     }
 
@@ -45,23 +48,12 @@ def item_detail(item):
     data = {
         "id": item.pk, "title": item.title, "summary": item.summary, "body": item.body,
         "status": item.status, "sort_order": item.sort_order,
-        "attachments": [attachment_data(row) for row in item.attachments.all()],
+        "attachments": attachments_for(item, BusinessAttachment.Purpose.COMPANY_ITEM),
         "published_at": item.published_at, "offline_at": item.offline_at,
         "offline_reason": item.offline_reason,
         "created_at": item.created_at, "updated_at": item.updated_at,
     }
     return data
-
-
-def attachment_data(attachment):
-    return {
-        "id": attachment.pk,
-        "company_item_id": attachment.item_id,
-        "original_name": attachment.original_name,
-        "mime_type": attachment.mime_type,
-        "size_bytes": attachment.size_bytes,
-        "url": attachment.file_key.url,
-    }
 
 
 def app_item_summary(item):
@@ -76,6 +68,7 @@ def app_item_detail(item):
     return {
         "id": item.pk, "title": item.title, "summary": item.summary, "body": item.body,
         "published_at": item.published_at,
+        "attachments": attachments_for(item, BusinessAttachment.Purpose.COMPANY_ITEM),
     }
 
 
@@ -155,25 +148,3 @@ def reorder_items(item_ids):
                 item.sort_order = index
                 item.save(update_fields=["sort_order", "updated_at"])
     return [{"id": pk, "sort_order": items[pk].sort_order} for pk in ids]
-
-
-def validate_attachment(upload):
-    """附件大小与类型白名单；不通过时给出可读字段错误。"""
-    max_bytes = settings.COMPANY_ITEM_ATTACHMENT_MAX_BYTES
-    if upload.size > max_bytes:
-        raise ValidationError({"file": f"附件不能超过 {max_bytes // (1024 * 1024)} MB。"})
-    mime_type = (getattr(upload, "content_type", "") or "").lower().split(";")[0].strip()
-    if mime_type not in settings.COMPANY_ITEM_ATTACHMENT_MIME_TYPES:
-        raise ValidationError({"file": f"不支持的文件类型：{mime_type or '未知'}。"})
-    return mime_type
-
-
-def create_attachment(item, upload):
-    mime_type = validate_attachment(upload)
-    return CompanyItemAttachment.objects.create(
-        item=item,
-        file_key=upload,
-        original_name=(upload.name or "")[:255],
-        mime_type=mime_type,
-        size_bytes=upload.size,
-    )

@@ -1,6 +1,7 @@
 from rest_framework import serializers
 
 from apps.accounts.api_serializers import StrictInputMixin
+from apps.attachments.serializers import AttachmentMetadataSerializer
 from apps.logs.serializers import TagBriefSerializer, AuthorBriefSerializer
 
 from .models import TaskNotification
@@ -18,6 +19,7 @@ class TaskCreateInputSerializer(StrictInputMixin, serializers.Serializer):
     estimated_start_at = serializers.DateTimeField(required=False, allow_null=True)
     due_at = serializers.DateTimeField()
     tag_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), required=False)
+    attachment_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), required=False, allow_empty=True)
 
     def validate(self, attrs):
         if "assignee_ids" in attrs and ("assignee_id" in attrs or "secondary_assignee_ids" in attrs):
@@ -45,6 +47,7 @@ class TaskInputSerializer(StrictInputMixin, serializers.Serializer):
     estimated_start_at = serializers.DateTimeField(required=False, allow_null=True)
     due_at = serializers.DateTimeField(required=False)
     tag_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), required=False)
+    attachment_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), required=False, allow_empty=True)
 
     def validate(self, attrs):
         if "assignee_ids" in attrs and ("assignee_id" in attrs or "secondary_assignee_ids" in attrs):
@@ -85,6 +88,7 @@ class UpdateInputSerializer(StrictInputMixin, serializers.Serializer):
 class SubmissionInputSerializer(StrictInputMixin, serializers.Serializer):
     completion_note = serializers.CharField(allow_blank=False, trim_whitespace=True)
     materials_note = serializers.CharField(allow_blank=True, trim_whitespace=True, required=False)
+    attachment_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), required=False, allow_empty=True)
 
 
 class CancelInputSerializer(StrictInputMixin, serializers.Serializer):
@@ -138,6 +142,7 @@ class TaskSubmissionSerializer(serializers.Serializer):
     review_comment = serializers.CharField()
     submitted_at = serializers.DateTimeField()
     reviewed_at = serializers.DateTimeField(allow_null=True)
+    attachments = AttachmentMetadataSerializer(many=True)
 
 
 class TaskDetailSerializer(TaskSummarySerializer):
@@ -156,6 +161,7 @@ class TaskDetailSerializer(TaskSummarySerializer):
     created_at = serializers.DateTimeField()
     updated_at = serializers.DateTimeField()
     tags = TagBriefSerializer(many=True)
+    attachments = AttachmentMetadataSerializer(many=True)
     approval_history = TaskApprovalSerializer(many=True)
     updates = TaskUpdateSerializer(many=True)
     submissions = TaskSubmissionSerializer(many=True)

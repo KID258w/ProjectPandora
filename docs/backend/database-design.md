@@ -2,15 +2,17 @@
 
 ## Issue #20 后端已落地的数据模型
 
-`logs_dailylog` 保存作者、日志日期、写入时的部门/团队、今日完成、明日计划、草稿/已提交状态与创建、更新、提交时间；数据库约束 `(author_id, log_date)` 唯一。`logs_dailylogcomment` 独立保存日志评论、评论人和创建时间，不改变日志正文或更新时间；评论人与日志作者相同时由查询响应标记“日志本人”。`tags_tag` 保存名称、当前标签颜色、启用状态及时间戳，并以 SQLite 条件唯一约束保证启用名称唯一。`logs_dailylogtag` 以独立关系行保存日志和标签、添加时间，`(daily_log_id, tag_id)` 唯一；停用标签不解除历史关联。日志、评论和关系实体由迁移建立，评论表由 `logs/0002_dailylogcomment` 添加。业务服务校验近三自然日写入、草稿隐私、组织查看范围及停用标签只能保留已有关系。未来改用 MySQL 时，须为启用标签名称设计等价的数据库唯一约束；MySQL 不直接支持当前的条件唯一索引语义。
+`logs_dailylog` 保存作者、日志日期、写入时的部门/团队、今日完成、明日计划、草稿/已提交状态与创建、更新、提交时间；数据库约束 `(author_id, log_date)` 唯一。`logs_dailylogcomment` 保存日志评论、评论人、可空的自关联回复目标、正文、软删除状态和创建/删除时间；评论不改变日志正文或更新时间，作者信息由查询时读取。回复目标须属于同一日志且未删除；列表按 `(created_at, id)` 升序平铺返回。只有评论作者可软删除自己的记录，清空正文并保留占位和既有回复，删除前正文由 App 操作审计按白名单保存。日志、评论和关系实体由迁移建立，评论表由 `logs/0002_dailylogcomment` 创建，回复和软删除字段由 `logs/0003_dailylogcomment_deleted_at_and_more` 添加。`tags_tag` 保存名称、当前标签颜色、启用状态及时间戳，并以 SQLite 条件唯一约束保证启用名称唯一。`logs_dailylogtag` 以独立关系行保存日志和标签、添加时间，`(daily_log_id, tag_id)` 唯一；停用标签不解除历史关联。业务服务校验近三自然日写入、草稿隐私、组织查看范围及停用标签只能保留已有关系。未来改用 MySQL 时，须为启用标签名称设计等价的数据库唯一约束；MySQL 不直接支持当前的条件唯一索引语义。
 
 ## Issue #21 后端已落地的数据模型
 
 `tasks_task` 保存任务定义、创建人/负责人、创建与派发部门快照、预计开始时间、截止时间、三个独立状态维度及完成/取消时间；内部 `returned_edit_required` 字段确保审批退回后必须先实际修改再重提。`tasks_taskapprovalrecord` 以 `(task_id, round)` 唯一约束保存每轮直属上级审批；`tasks_taskupdate` 和 `tasks_tasksubmission` 保存只追加文字进展及每次完成提交/验收；`tasks_taskchangehistory` 保存任务创建与定义修改的字段差异；`tasks_tasknotification` 使用唯一 `event_key` 保存审批请求、审批结果、派发、取消及提交/验收通知，通知流程结束时间与已读状态分开保存，并按接收人/已读/创建时间建索引。`tags_tasktag` 保存任务与标签关系及首次关联时间，`(task_id, tag_id)` 唯一。任务实体由 `tasks/0001_initial` 创建，通知生命周期字段由 `tasks/0002_task_notification_lifecycle` 扩展，预计开始字段和时间约束由 `tasks/0004_task_estimated_start_at_and_more` 添加；`tasks/0005_alter_tasknotification_notification_type` 更新通知类型 choices，不改变表结构或既有通知数据。任务标签关联因迁移依赖关系由 `tags/0002` 和 `tags/0003` 创建。无任务树、进度百分比、实际开始时间、跨部门任务类型或通知推送实体。当前使用 SQLite；正式迁移 MySQL 前须验证迁移和索引语义。
 
-## Issue #22 后端已落地的数据模型
+## Issue #22 / 业务附件数据模型
 
-`content_company_item` 保存标题、摘要、正文、`draft/published/offline` 状态、手动顺序、发布人与发布/下线时间及最近一次下线原因（重新发布时清空），索引 `(status, sort_order)`；发布上限 10 条由服务层在事务内校验（SQLite 下靠单写入者，MySQL 下对已发布行加锁）。`content_company_item_attachment` 只保存文件引用与元数据（`file_key`、`original_name`、`mime_type`、`size_bytes`），开发期文件落在 `MEDIA_ROOT`，不把二进制写入关系表。该表及管理端上传/删除接口在后端保留；当前 App 公司事项流程只在列表内折叠/展开正文，不进入独立详情页，也不展示或下载附件。后续若确认增加公司事项详情页或附件上传/下载，应另行补充客户端需求与接口契约。任务模块目前仅有材料文字说明字段，不包含任务附件；若后续需要任务附件，应在任务模块单独定义。`home_personal_focus_task` 保存用户自选的任务顺序，`(user_id, task_id)` 与 `(user_id, sort_order)` 唯一；`home_personal_focus_state` 以一对一保存首次预填时间。首页其余三个面板直接读取 `content_company_item`、`tasks_task` 与 `logs_daily_log`，不另建摘要表；`AdminAuditLog.module` 扩展 `company_items` 记录事项创建、编辑、发布、下线、排序与附件操作。管理端事项接口写审计，App 端全部只读。
+COS 基础设施前置已完成。新的业务附件表由 `attachments/0001_initial` 创建；新上传文件保存在私有 COS，关系数据库保存元数据和 typed link。服务器环境变量、旧本地文件迁移和定时清理说明见[对象存储接入指南](cos-storage-prerequisites.md)。
+
+`content_company_item` 保存标题、摘要、正文、`draft/published/offline` 状态、手动顺序、发布人与发布/下线时间及最近一次下线原因（重新发布时清空），索引 `(status, sort_order)`；发布上限 10 条由服务层在事务内校验（SQLite 下靠单写入者，MySQL 下对已发布行加锁）。旧表 `content_company_item_attachment` 保留为迁移来源，原管理端本地 multipart 路由已退役；Web 事项附件改由统一 COS 附件元数据和 `attachments_companyitemattachmentlink` 关联。任务定义和每次成果提交分别通过独立关联表保存附件，不把文件二进制放入数据库。详情接口只返回文件元数据，签名下载地址按次授权生成。`home_personal_focus_task` 保存用户自选的任务顺序，`(user_id, task_id)` 与 `(user_id, sort_order)` 唯一；`home_personal_focus_state` 以一对一保存首次预填时间。首页其余三个面板直接读取 `content_company_item`、`tasks_task` 与 `logs_daily_log`，不另建摘要表；`AdminAuditLog.module` 扩展 `company_items` 记录事项创建、编辑、发布、下线、排序与附件操作。管理端事项接口写审计，App 端全部只读。
 
 ## Issue #8 已落地数据模型：个人每日事项
 
@@ -357,7 +359,28 @@ Issue2 已调整用户角色/组织约束，使负责人撤销或停用后的过
 | `mime_type`, `size_bytes` | 字符串/整数 | 类型及大小 |
 | `uploaded_at` | 时间 | 上传时间 |
 
-附件文件引用和元数据由该表保存；当前实现将二进制存于开发环境的 `MEDIA_ROOT`，不会存入关系表。该后端能力保留，但不构成当前 App 公司事项界面的附件功能要求。正式环境的持久化存储与清理策略仍需部署方案确认。任务附件不属于此表，若后续纳入任务模块需另行设计。
+该表是旧版本地附件实现，文件元数据和相对路径保存在关系行，二进制写入 `MEDIA_ROOT`。本次保留旧模型仅供迁移命令逐条读取；新接口不再创建本地附件记录，也不再返回旧本地 URL。服务器有旧记录时，部署迁移先将对象复制并验证到 COS；`--prune-local` 仅在新版本健康检查通过后清理本地副本。旧记录行仍保留作为迁移来源追溯。
+
+#### `attachments_businessattachment`（已实现）
+
+附件二进制保存在私有 COS；关系数据库只保存对象引用、元数据、上传状态和业务关联。
+
+| 共享附件元数据 | 字段 / 规则 | 说明 |
+|---|---|---|
+| `id` | 主键 | 附件 ID |
+| `uploader_id` | 可空用户外键 | 上传人；旧版迁移记录为空 |
+| `legacy_source_id` | 可空唯一外键 | 迁移来源 `content_company_item_attachment` |
+| `purpose` | 枚举 | `company_item`、`task_definition`、`task_submission` |
+| `object_key` | 唯一随机字符串 | 服务端生成，不使用原始文件名作为 COS 键 |
+| `original_name` | 字符串 | 页面展示用文件名，清理控制字符并限制长度 |
+| `mime_type`, `size_bytes` | 字符串 / 非负整数 | 后端按扩展名白名单、声明值和 COS `HEAD` 结果校验 |
+| `status` | 枚举 | `pending`、`ready`、`linked`、`delete_pending` |
+| `created_at`, `intent_expires_at`, `orphan_expires_at`, `uploaded_at` | 时间 | 创建、上传授权失效、未关联附件清理期限和上传完成时间 |
+| `delete_attempts`, `last_delete_error` | 整数 / 字符串 | COS 删除重试次数和最近错误摘要 |
+
+`attachments_companyitemattachmentlink`、`attachments_taskattachmentlink`、`attachments_tasksubmissionattachmentlink` 分别关联公司事项、任务定义和单次 `TaskSubmission`，每个附件最多属于一个业务对象，并保存 `sort_order`。父对象保存时校验上传人、用途、状态和文件数量；同一父对象编辑时可以继续提交其现有关联附件 ID。任务定义附件与某次成果提交附件分开；新一次成果重提产生的附件关联到新提交记录，不覆盖历史提交附件。任务详情权限同时控制对应附件下载；管理员只管理公司事项附件，不能由此读取任务附件。
+
+每个附件组最多 10 个对象，每个对象最多 10 MiB，类型为 PDF、PNG、JPEG、TXT、DOC、DOCX、XLS、XLSX。未关联对象在 24 小时后由 `cleanup_business_attachments` 管理命令清理；用户移除已关联附件时立即撤销业务引用，再删除 COS 对象并保留失败项供下次重试。迁移命令默认在确认 COS 文件和关联成功后保留本地副本；部署健康检查通过后使用 `--prune-local` 清理副本。
 
 ### 3.4 工作日志
 
@@ -375,7 +398,7 @@ Issue2 已调整用户角色/组织约束，使负责人撤销或停用后的过
 | `created_at`, `updated_at` | 时间 | 创建和最后修改时间 |
 | `submitted_at` | 可空时间 | 提交时间 |
 
-唯一约束 `(author_id, log_date)`。未填写日志不建记录，不设 `missing` 状态。作者可修改业务时区内今天、昨天或前天的日志（包括已提交日志）；超出三自然日窗口后正文只读。标签关联和评论均存储在独立关系表/实体，不在日志行重复保存；评论不受日志正文编辑窗口限制，但只能由可查看日志的 App 用户创建。MVP 不存任务关联、问题风险、附件或内容搜索字段。
+唯一约束 `(author_id, log_date)`。未填写日志不建记录，不设 `missing` 状态。作者可修改业务时区内今天、昨天或前天的日志（包括已提交日志）；超出三自然日窗口后正文只读。标签关联和评论均存储在独立关系表/实体，不在日志行重复保存；评论与回复不受日志正文编辑窗口限制，但只能由可查看日志的 App 用户创建。MVP 不存任务关联、问题风险、附件或内容搜索字段。
 
 #### `logs_daily_log_comment`（实际表名 `logs_dailylogcomment`）
 
@@ -384,10 +407,13 @@ Issue2 已调整用户角色/组织约束，使负责人撤销或停用后的过
 | `id` | 主键 | 评论 ID |
 | `daily_log_id` | 日志外键，级联删除 | 被评论的日志 |
 | `author_id` | 用户外键，保护删除 | 评论人 |
-| `content` | 文本，必填，1–2000 字符 | 评论内容；不支持编辑或删除 |
+| `content` | 文本，必填，1–2000 字符 | 评论或回复正文；不支持编辑；软删除时清空正文 |
+| `parent_comment_id` | 可空自关联外键，保护删除 | 回复目标；为空表示主评论，可指向同一日志中的评论或回复 |
+| `is_deleted` | 布尔，默认 `false` | 软删除标记；删除后 API 不返回正文并展示占位 |
+| `deleted_at` | 可空时间 | 评论或回复被作者删除的时间 |
 | `created_at` | 时间 | 评论创建时间 |
 
-按 `(daily_log_id, created_at)` 建索引。评论人姓名、职位、部门和团队由用户关系即时读取，不在评论行保存重复快照；接口按当前账号计算 `is_log_author`，标记日志作者发布的评论。评论只对能够读取父日志的 App 用户可见；管理者仅能读取和评论授权范围内的已提交日志，作者可读取和评论本人日志。评论不会更新 `logs_dailylog.updated_at`、日志状态或正文。
+按 `(daily_log_id, created_at, id)` 和外键 `parent_comment_id` 建索引。`parent_comment_id` 可指向主评论或回复，形成逻辑上的回复关系；服务层校验目标属于同一日志且未删除。API 按创建时间、ID 升序返回评论行和回复目标；App 将无回复目标的评论作为楼层，并在楼层内按此顺序同级平铺展示所有后代回复。回复链关系通过“回复某人”标明，不转化为额外楼层或逐级缩进；超过 3 条回复的楼层默认显示最早的 3 条，展开后显示全部。评论人姓名、职位、部门和团队由用户关系即时读取，不在评论行保存重复快照；接口按当前账号计算 `is_log_author` 和 `can_delete`。评论和回复只对能够读取父日志的 App 用户可见；管理者仅能读取、评论和回复授权范围内的已提交日志，作者可读取、评论和回复本人日志。只有评论/回复作者可软删除自己的记录，日志作者、创始人和管理员没有额外删评权限。删除不物理移除记录或级联删除回复；正文清空、`is_deleted=true` 并写入 `deleted_at`，列表仍返回占位和回复关联信息，但不允许再直接回复该删除目标。删除前正文保存在受限的员工 App 操作审计详情中用于人工找回。评论、回复和删评不会更新 `logs_dailylog.updated_at`、日志状态或正文，也不触发通知。
 
 ### 3.5 标签与任务/日志关联
 
@@ -459,7 +485,7 @@ Issue2 已调整用户角色/组织约束，使负责人撤销或停用后的过
 | `actor_department_id_snapshot`, `actor_department_name_snapshot` | 可空 ID / 字符串 | 操作发生时的部门快照 |
 | `actor_team_id_snapshot`, `actor_team_name_snapshot` | 可空 ID / 字符串 | 操作发生时的团队快照 |
 | `module` | 字符串/枚举 | `auth`、`profile`、`tasks`、`logs`、`tags` |
-| `action` | 字符串 | 登录、创建、修改、提交、审批、退回、验收、取消、评论、停用等操作类型 |
+| `action` | 字符串 | 包括登录、创建、修改、提交、审批、退回、验收、取消、评论、删除评论和停用 |
 | `object_type`, `object_id` | 可空字符串 | 被操作对象类型和 ID；登录等无业务对象操作可为空 |
 | `object_label_snapshot` | 可空字符串 | 对象名称或日期的操作时快照，用于列表识别目标 |
 | `result` | 枚举 | 当前仅记录 `success` |
@@ -467,7 +493,7 @@ Issue2 已调整用户角色/组织约束，使负责人撤销或停用后的过
 | `before_data`, `after_data` | JSON，可空 | 允许人工找回所需的变更前后字段值；创建时 `before_data` 为空 |
 | `created_at` | 时间 | 操作发生时间 |
 
-该表只保存成功登录和成功的核心 App 写操作；失败操作、只读访问、个人重点排序和通知已读不写入。对任务、日志、进度、验收和评论等可恢复业务值，按字段白名单记录修改前后值。标签关联的 `tag_ids` 数组按关联顺序保存 `{id, name}`；任务负责人集合 `assignee_ids` 保存 `[{id, display_name}]`，名称均为操作时快照。旧记录的数字标签或员工 ID 由详情 API 尽可能从保留记录解析。不得保存密码、完整身份证号、认证令牌或头像二进制；密码、身份证号等敏感变更最多记录字段名。操作者姓名、职位和部门/团队名称使用操作时快照，避免后续个人资料或组织调整改写历史展示。审计行通过应用 API 只读，不提供修改或删除操作；Web 管理端分页查询时默认按 `created_at` 倒序，详情接口才返回 `before_data`/`after_data`。审计写入在 App 写操作的同一事务中完成，写入失败时业务变更一起回滚。不新增任务或日志的常规 Web 浏览接口，也不提供一键恢复。留存期限待确认，MVP 不自动清理。
+该表只保存成功登录和成功的核心 App 写操作；失败操作、只读访问、个人重点排序和通知已读不写入。审计按字段白名单记录任务、日志、进度、验收和评论等业务值的修改前后值。日志回复的审计保存 `reply_to_id` 与操作时目标作者名称；本人删评审计保存删除前正文及 `is_deleted`、`deleted_at` 结果。标签关联的 `tag_ids` 数组按关联顺序保存 `{id, name}`；任务负责人集合 `assignee_ids` 保存 `[{id, display_name}]`，名称均为操作时快照。旧记录的数字标签或员工 ID 由详情 API 尽可能从保留记录解析。不得保存密码、完整身份证号、认证令牌或头像二进制；密码、身份证号等敏感变更最多记录字段名。操作者姓名、职位和部门/团队名称使用操作时快照，避免后续个人资料或组织调整改写历史展示。审计行通过应用 API 只读，不提供修改或删除操作；Web 管理端分页查询时默认按 `created_at` 倒序，详情接口才返回 `before_data`/`after_data`。审计写入在 App 写操作的同一事务中完成，写入失败时业务变更一起回滚。不新增任务或日志的常规 Web 浏览接口，也不提供一键恢复。留存期限待确认，MVP 不自动清理。
 
 #### `ai_consent_record`
 
@@ -531,7 +557,7 @@ Issue #29 的后端实现直接查询现有 `tasks_task`、`tasks_taskchangehist
 1. 管理账号是否与业务用户共用认证表；`business_role`、直属上级的最终组织模型，以及一个部门经理直接管理哪些岗位。
 2. 组织调动后任务/日志授权按当前组织树还是创建时快照；是否需要组织调动历史表。
 3. 月视图历史状态是否只需还原完成态，还是还需还原标题、截止日期等字段历史。
-4. 管理员及员工 App 操作审计快照的保留期限、可记录的敏感业务字段白名单与脱敏细则；公司事项附件的正式存储介质与清理策略（当前开发期为 `MEDIA_ROOT` 本地磁盘）；AI 对话/授权数据的删除和供应商留存策略。
+4. 管理员及员工 App 操作审计快照的保留期限、可记录的敏感业务字段白名单与脱敏细则；AI 对话/授权数据的删除和供应商留存策略。
 5. MBTI 题目、计分、结果保存最小化要求；业务数据在 SQLite 到 MySQL 迁移时的字符集、主键策略和迁移窗口。
 
 ## 7. 实施顺序建议

@@ -33,6 +33,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.google.gson.JsonObject
+import com.projectpandora.app.core.attachments.BusinessAttachmentList
 import com.projectpandora.app.core.network.BusinessApi
 import com.projectpandora.app.core.network.array
 import com.projectpandora.app.core.network.businessMessage
@@ -147,13 +148,9 @@ fun CompanyItemsScreen(api: BusinessApi, onBack: () -> Unit, reloadKey: Int = 0)
                                 Note(detailErrors[itemId] ?: "正文加载失败。", background = Color(0xFFFFF4F2), color = C.Error)
                                 TextButton(onClick = { loadDetail(itemId) }) { Text("重试") }
                             }
-                            detail != null -> Text(
-                                detail.string("body"),
-                                color = C.Ink,
-                                fontSize = 14.sp,
-                                lineHeight = 22.sp,
-                            )
+                            detail != null -> Text(detail.string("body"), color = C.Ink, fontSize = 14.sp, lineHeight = 22.sp)
                         }
+                        detail?.let { BusinessAttachmentList(api, it.array("attachments")) }
                     }
                 }
             }

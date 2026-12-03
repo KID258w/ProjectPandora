@@ -26,6 +26,14 @@ Each record SHALL preserve operation-time actor and target snapshots and allowli
 - **WHEN** a task, daily log, update or comment is created or changed
 - **THEN** the record detail can show the allowlisted changed business values before and after the operation, while omitting prohibited sensitive values
 
+#### Scenario: Employee replies to a log comment
+- **WHEN** an employee successfully replies to a comment or another reply on a visible daily log
+- **THEN** the audit record identifies the reply target and captures the reply content as a successful log operation
+
+#### Scenario: Employee deletes their own log comment or reply
+- **WHEN** an employee successfully soft-deletes their own comment or reply
+- **THEN** the audit record preserves the deleted content and deletion result for administrator review, while the comment remains a deleted placeholder in the log discussion
+
 #### Scenario: Task or log tag associations change
 - **WHEN** a task or daily-log operation changes its tag associations
 - **THEN** the audit snapshot preserves each tag ID and its operation-time name, and the Web detail shows the name with the ID instead of a bare numeric value

@@ -14,6 +14,7 @@ urlpatterns = [
     path("api/health/", include("apps.core.urls")),
     path("api/v1/", include("apps.accounts.urls")),
     path("api/v1/", include("apps.content.urls")),
+    path("api/v1/", include("apps.attachments.urls")),
     path("api/v1/app/", include("apps.tags.urls")),
     path("api/v1/app/", include("apps.logs.urls")),
     path("api/v1/app/", include("apps.tasks.urls")),

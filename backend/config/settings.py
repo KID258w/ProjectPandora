@@ -48,6 +48,7 @@ INSTALLED_APPS = [
     "apps.logs.apps.LogsConfig",
     "apps.tasks.apps.TasksConfig",
     "apps.content.apps.ContentConfig",
+    "apps.attachments.apps.AttachmentsConfig",
     "apps.home.apps.HomeConfig",
 ]
 
@@ -106,15 +107,18 @@ USE_TZ = True
 
 STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
-# 公司重要事项附件：开发期存本地磁盘；正式部署需改为对象存储并配置持久化卷。
+# 旧版公司事项附件字段仅用于数据迁移；新业务附件全部存放在私有 COS。
 MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"
-# 附件大小与类型白名单；如需调整通过 .env 覆盖，避免改代码。
-COMPANY_ITEM_ATTACHMENT_MAX_BYTES = int(os.getenv("COMPANY_ITEM_ATTACHMENT_MAX_BYTES", str(10 * 1024 * 1024)))
-COMPANY_ITEM_ATTACHMENT_MIME_TYPES = [
+# 业务附件限制与签名有效期；生产环境的 COS 凭据只从服务端环境读取。
+BUSINESS_ATTACHMENT_MAX_BYTES = int(os.getenv(
+    "BUSINESS_ATTACHMENT_MAX_BYTES",
+    os.getenv("COMPANY_ITEM_ATTACHMENT_MAX_BYTES", str(10 * 1024 * 1024)),
+))
+BUSINESS_ATTACHMENT_MIME_TYPES = [
     item.strip().lower()
     for item in os.getenv(
-        "COMPANY_ITEM_ATTACHMENT_MIME_TYPES",
+        "BUSINESS_ATTACHMENT_MIME_TYPES",
         "application/pdf,image/png,image/jpeg,text/plain,"
         "application/msword,"
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document,"
@@ -123,6 +127,13 @@ COMPANY_ITEM_ATTACHMENT_MIME_TYPES = [
     ).split(",")
     if item.strip()
 ]
+COS_SECRET_ID = os.getenv("COS_SECRET_ID", "").strip()
+COS_SECRET_KEY = os.getenv("COS_SECRET_KEY", "").strip()
+COS_REGION = os.getenv("COS_REGION", "ap-beijing").strip()
+COS_BUCKET = os.getenv("COS_BUCKET", "").strip()
+COS_UPLOAD_URL_TTL_SECONDS = int(os.getenv("COS_UPLOAD_URL_TTL_SECONDS", "900"))
+COS_DOWNLOAD_URL_TTL_SECONDS = int(os.getenv("COS_DOWNLOAD_URL_TTL_SECONDS", "300"))
+BUSINESS_ATTACHMENT_ORPHAN_TTL_HOURS = int(os.getenv("BUSINESS_ATTACHMENT_ORPHAN_TTL_HOURS", "24"))
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 CORS_ALLOWED_ORIGINS = [

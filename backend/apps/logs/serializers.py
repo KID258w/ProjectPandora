@@ -70,9 +70,30 @@ class LogCommentAuthorSerializer(serializers.Serializer):
     team_name = serializers.CharField(allow_null=True)
 
 
+class LogCommentReplyTargetSerializer(serializers.Serializer):
+    id = serializers.IntegerField(help_text="被回复评论或回复的 ID。")
+    display_name = serializers.CharField(help_text="回复目标作者当前显示名。")
+    is_deleted = serializers.BooleanField(help_text="回复目标是否已软删除。")
+
+
 class LogCommentSerializer(serializers.Serializer):
     id = serializers.IntegerField()
-    content = serializers.CharField()
+    content = serializers.CharField(allow_null=True, help_text="评论正文；已删除时为 null。")
+    reply_to = LogCommentReplyTargetSerializer(allow_null=True, help_text="回复目标；主评论为 null。")
+    is_deleted = serializers.BooleanField(help_text="是否为已删除占位。")
+    can_delete = serializers.BooleanField(help_text="当前登录用户是否可以删除这条未删除评论。")
     author = LogCommentAuthorSerializer()
     is_log_author = serializers.BooleanField()
     created_at = serializers.DateTimeField()
+
+
+class LogCommentPageSerializer(serializers.Serializer):
+    count = serializers.IntegerField()
+    next = serializers.URLField(allow_null=True)
+    previous = serializers.URLField(allow_null=True)
+    results = LogCommentSerializer(many=True)
+
+
+class LogCommentDeleteSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    is_deleted = serializers.BooleanField()

@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
@@ -36,13 +37,62 @@ import com.projectpandora.app.ui.*
 import com.projectpandora.app.ui.theme.PandoraColors as C
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Calendar
 import java.util.Locale
 
 private const val ROOT = "api/v1/app/"
+private data class LogCommentThreadNode(val comment: JsonObject, val replies: List<LogCommentThreadNode>)
+
+private fun buildLogCommentThreads(comments: List<JsonObject>): List<LogCommentThreadNode> {
+    val commentsById = comments.associateBy { it.long("id") }
+    val repliesByParent = mutableMapOf<Long, MutableList<JsonObject>>()
+    comments.forEach { comment ->
+        val parentId = comment.obj("reply_to")?.long("id")
+        if (parentId != null && parentId in commentsById) {
+            repliesByParent.getOrPut(parentId) { mutableListOf() }.add(comment)
+        }
+    }
+
+    val built = mutableSetOf<Long>()
+    fun build(comment: JsonObject, ancestors: Set<Long> = emptySet()): LogCommentThreadNode {
+        val id = comment.long("id")
+        built += id
+        val path = ancestors + id
+        val children = repliesByParent[id].orEmpty().filter { it.long("id") !in path && it.long("id") !in built }
+        return LogCommentThreadNode(comment, children.map { build(it, path) })
+    }
+
+    val roots = comments.filter { comment ->
+        val parentId = comment.obj("reply_to")?.long("id")
+        parentId == null || parentId !in commentsById
+    }
+    val rootIds = roots.mapTo(mutableSetOf()) { it.long("id") }
+    val candidates = roots + comments.filterNot { it.long("id") in rootIds }
+    val threads = mutableListOf<LogCommentThreadNode>()
+    candidates.forEach { if (it.long("id") !in built) threads += build(it) }
+    return threads
+}
+
+private fun flattenLogCommentReplies(
+    root: LogCommentThreadNode,
+    orderedComments: List<JsonObject>,
+): List<LogCommentThreadNode> {
+    val descendantsById = mutableMapOf<Long, LogCommentThreadNode>()
+    fun append(parent: LogCommentThreadNode) {
+        parent.replies.forEach { reply ->
+            descendantsById[reply.comment.long("id")] = reply
+            append(reply)
+        }
+    }
+    append(root)
+    return orderedComments.mapNotNull { descendantsById[it.long("id")] }
+}
+
 private fun dateString(year: Int, month: Int, day: Int) = "%04d-%02d-%02d".format(Locale.US, year, month, day)
 private fun monthDays(year: Int, month: Int): Int = Calendar.getInstance().apply { set(year, month - 1, 1) }.getActualMaximum(Calendar.DAY_OF_MONTH)
 private fun businessRoleLabel(role: String): String = when (role) {
@@ -77,12 +127,13 @@ fun LogsScreen(
     var edit by remember { mutableStateOf(false) }
     var showDetail by remember { mutableStateOf(false) }
     var showComments by remember { mutableStateOf(false) }
+    var replyTarget by remember { mutableStateOf<JsonObject?>(null) }
     var commentsReload by remember { mutableIntStateOf(0) }
     var quickMonth by remember { mutableStateOf(false) }
     var reload by remember { mutableIntStateOf(0) }
     BackHandler(enabled = edit || showDetail || showComments) {
         when {
-            showComments -> showComments = false
+            showComments -> { showComments = false; replyTarget = null }
             edit -> edit = false
             showDetail -> showDetail = false
         }
@@ -154,6 +205,7 @@ fun LogsScreen(
             isOwnLog = person == null,
             commentsReloadKey = commentsReload,
             onBack = { showDetail = false },
+            onReply = { comment -> replyTarget = comment; showComments = true },
         )
         Surface(
             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
@@ -311,9 +363,11 @@ fun LogsScreen(
         LogCommentComposerDialog(
             api = api,
             logId = selectedLog.long("id"),
-            onDismiss = { showComments = false },
+            replyTarget = replyTarget,
+            onDismiss = { showComments = false; replyTarget = null },
             onPosted = {
                 showComments = false
+                replyTarget = null
                 commentsReload++
             },
         )
@@ -416,6 +470,7 @@ private fun LogReadOnlyDetail(
     isOwnLog: Boolean,
     commentsReloadKey: Int,
     onBack: () -> Unit,
+    onReply: (JsonObject) -> Unit,
 ) {
     val logAuthorId = log.long("author_id", log.obj("author")?.long("id") ?: 0L)
     PageColumn {
@@ -455,6 +510,7 @@ private fun LogReadOnlyDetail(
             logId = log.long("id"),
             logAuthorId = logAuthorId,
             reloadKey = commentsReloadKey,
+            onReply = onReply,
         )
         Spacer(Modifier.height(72.dp))
     }
@@ -466,17 +522,50 @@ private fun LogCommentsSection(
     logId: Long,
     logAuthorId: Long,
     reloadKey: Int,
+    onReply: (JsonObject) -> Unit,
 ) {
     var comments by remember(logId) { mutableStateOf<List<JsonObject>>(emptyList()) }
     var loading by remember(logId) { mutableStateOf(true) }
     var error by remember(logId) { mutableStateOf("") }
     var reload by remember(logId) { mutableIntStateOf(0) }
+    var deletingComment by remember(logId) { mutableStateOf<JsonObject?>(null) }
+    var deletingNow by remember(logId) { mutableStateOf(false) }
+    var deleteError by remember(logId) { mutableStateOf("") }
+    val expandedFloors = remember(logId) { mutableStateMapOf<Long, Boolean>() }
+    val avatarCache = remember(logId) { mutableStateMapOf<Long, ByteArray?>() }
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(logId, reloadKey, reload) {
         loading = true
         error = ""
         try {
-            comments = api.all(ROOT + "logs/$logId/comments/")
+            val loadedComments = api.all(ROOT + "logs/$logId/comments/")
+            comments = loadedComments
+            loading = false
+
+            val authorIds = loadedComments
+                .mapNotNull { it.obj("author")?.long("id")?.takeIf { id -> id > 0L } }
+                .distinct()
+            coroutineScope {
+                authorIds.filterNot { it in avatarCache }.forEach { authorId ->
+                    launch {
+                        try {
+                            val response = api.getBody(ROOT + "organization/members/$authorId/avatar/")
+                            if (response.isSuccessful) {
+                                withContext(Dispatchers.IO) { response.body()?.use { it.bytes() } }
+                                    ?.let { avatarCache[authorId] = it }
+                            } else {
+                                response.errorBody()?.close()
+                                if (response.code() == 404) avatarCache[authorId] = null
+                            }
+                        } catch (failure: CancellationException) {
+                            throw failure
+                        } catch (_: Exception) {
+                            // Leave transient failures uncached so the next comment reload can retry.
+                        }
+                    }
+                }
+            }
         } catch (failure: Exception) {
             error = failure.businessMessage()
         } finally {
@@ -500,60 +589,190 @@ private fun LogCommentsSection(
         if (!loading && error.isBlank() && comments.isEmpty()) {
             Note("还没有评论，写下第一条吧。")
         }
-        comments.forEach { comment ->
-            val author = comment.obj("author")
-            val name = author?.string("display_name").orEmpty().ifBlank { "用户" }
-            val department = author?.string("department_name").orEmpty()
-            val team = author?.string("team_name").orEmpty()
-            val role = businessRoleLabel(author?.string("business_role").orEmpty())
-            val isLogAuthor = comment.bool("is_log_author") || (logAuthorId > 0 && author?.long("id") == logAuthorId)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                LogCommentAuthorAvatar(api, author?.long("id") ?: 0L, name)
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                        Text(name, fontWeight = FontWeight.SemiBold, color = C.Ink, fontSize = 14.sp)
-                        Text(role, color = C.Blue, fontSize = 11.sp)
-                        if (isLogAuthor) {
-                            Surface(color = C.AmberPale, shape = RoundedCornerShape(50)) {
-                                Text("日志本人", Modifier.padding(horizontal = 7.dp, vertical = 2.dp), color = C.Ink, fontSize = 10.sp)
+        val threads = buildLogCommentThreads(comments)
+        threads.forEachIndexed { index, thread ->
+            val floorId = thread.comment.long("id")
+            val replies = flattenLogCommentReplies(thread, comments)
+            val expanded = expandedFloors[floorId] == true
+            val shownReplies = if (replies.size > 3 && !expanded) replies.take(3) else replies
+            key(floorId) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.White),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, C.Line),
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        LogCommentEntry(
+                            api = api,
+                            comment = thread.comment,
+                            logAuthorId = logAuthorId,
+                            depth = 0,
+                            avatarCache = avatarCache,
+                            floorLabel = "${index + 1}楼",
+                            onReply = onReply,
+                            onDelete = { deletingComment = it; deleteError = "" },
+                        )
+                        if (replies.isNotEmpty()) {
+                            HorizontalDivider(color = C.Line.copy(alpha = 0.7f))
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                shownReplies.forEach { node ->
+                                    key(node.comment.long("id")) {
+                                        LogCommentEntry(
+                                            api = api,
+                                            comment = node.comment,
+                                            logAuthorId = logAuthorId,
+                                            depth = 1,
+                                            avatarCache = avatarCache,
+                                            onReply = onReply,
+                                            onDelete = { deletingComment = it; deleteError = "" },
+                                        )
+                                    }
+                                }
+                                if (replies.size > 3) {
+                                    TextButton(
+                                        onClick = { expandedFloors[floorId] = !expanded },
+                                        contentPadding = PaddingValues(horizontal = 8.dp),
+                                    ) {
+                                        Text(if (expanded) "收起回复" else "展开剩余 ${replies.size - 3} 条回复")
+                                    }
+                                }
                             }
                         }
                     }
-                    val org = listOf(department, team).filter(String::isNotBlank).joinToString(" · ")
-                    if (org.isNotBlank()) Text(org, color = C.Muted, fontSize = 11.sp)
-                    Text(comment.string("content"), color = C.Ink, lineHeight = 21.sp, fontSize = 14.sp)
-                    Text(displayLogTimestamp(comment.string("created_at")), color = C.Muted, fontSize = 11.sp)
                 }
             }
-            HorizontalDivider(color = C.Line.copy(alpha = 0.7f))
+        }
+    }
+    deletingComment?.let { comment ->
+        AlertDialog(
+            onDismissRequest = { if (!deletingNow) deletingComment = null },
+            title = { Text("删除这条评论？") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("删除后会保留对话位置，已有回复不会被删除。")
+                    if (deleteError.isNotBlank()) Note(deleteError)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !deletingNow,
+                    onClick = {
+                        scope.launch {
+                            deletingNow = true
+                            deleteError = ""
+                            try {
+                                api.delete(ROOT + "logs/$logId/comments/${comment.long("id")}/")
+                                deletingComment = null
+                                reload++
+                            } catch (failure: Exception) {
+                                deleteError = failure.businessMessage()
+                            } finally {
+                                deletingNow = false
+                            }
+                        }
+                    },
+                ) { Text(if (deletingNow) "删除中…" else "删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(enabled = !deletingNow, onClick = { deletingComment = null }) { Text("取消") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun LogCommentEntry(
+    api: BusinessApi,
+    comment: JsonObject,
+    logAuthorId: Long,
+    depth: Int,
+    avatarCache: SnapshotStateMap<Long, ByteArray?>,
+    onReply: (JsonObject) -> Unit,
+    onDelete: (JsonObject) -> Unit,
+    floorLabel: String? = null,
+) {
+    val author = comment.obj("author")
+    val name = author?.string("display_name").orEmpty().ifBlank { "用户" }
+    val department = author?.string("department_name").orEmpty()
+    val team = author?.string("team_name").orEmpty()
+    val role = businessRoleLabel(author?.string("business_role").orEmpty())
+    val isLogAuthor = comment.bool("is_log_author") || (logAuthorId > 0 && author?.long("id") == logAuthorId)
+    val isDeleted = comment.bool("is_deleted")
+    val replyTo = comment.obj("reply_to")
+    val indent = if (depth > 0) 20.dp else 0.dp
+
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
+        LogCommentAuthorAvatar(
+            authorId = author?.long("id") ?: 0L,
+            name = name,
+            size = 36.dp,
+            avatarCache = avatarCache,
+        )
+        Column(
+            Modifier.weight(1f).padding(start = indent),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Text(name, fontWeight = FontWeight.SemiBold, color = C.Ink, fontSize = 14.sp)
+                floorLabel?.let { Text(it, color = C.Muted, fontSize = 11.sp) }
+                Text(role, color = C.Blue, fontSize = 11.sp)
+                if (isLogAuthor) {
+                    Surface(color = C.AmberPale, shape = RoundedCornerShape(50)) {
+                        Text("日志本人", Modifier.padding(horizontal = 7.dp, vertical = 2.dp), color = C.Ink, fontSize = 10.sp)
+                    }
+                }
+            }
+            val org = listOf(department, team).filter(String::isNotBlank).joinToString(" · ")
+            if (org.isNotBlank()) Text(org, color = C.Muted, fontSize = 11.sp)
+            replyTo?.let { target ->
+                val targetName = target.string("display_name").ifBlank { "用户" }
+                val deletedSuffix = if (target.bool("is_deleted")) "（该评论已删除）" else ""
+                Text("回复 $targetName$deletedSuffix", color = C.Blue, fontSize = 12.sp)
+            }
+            Text(
+                if (isDeleted) "该评论已删除" else comment.string("content"),
+                color = if (isDeleted) C.Muted else C.Ink,
+                lineHeight = 21.sp,
+                fontSize = 14.sp,
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text(displayLogTimestamp(comment.string("created_at")), color = C.Muted, fontSize = 11.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (!isDeleted) {
+                        TextButton(onClick = { onReply(comment) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                            Text("回复", fontSize = 12.sp)
+                        }
+                    }
+                    if (comment.bool("can_delete")) {
+                        TextButton(onClick = { onDelete(comment) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                            Text("删除", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun LogCommentAuthorAvatar(api: BusinessApi, authorId: Long, name: String) {
-    var avatarBytes by remember(authorId) { mutableStateOf<ByteArray?>(null) }
-    LaunchedEffect(api, authorId) {
-        avatarBytes = if (authorId > 0L) {
-            try {
-                val response = api.getBody(ROOT + "organization/members/$authorId/avatar/")
-                if (response.isSuccessful) {
-                    withContext(Dispatchers.IO) { response.body()?.use { it.bytes() } }
-                } else {
-                    null
-                }
-            } catch (_: Exception) {
-                null
-            }
-        } else {
-            null
-        }
-    }
-    ReadOnlyProfileAvatar(name, avatarBytes, size = 38.dp)
+private fun LogCommentAuthorAvatar(
+    authorId: Long,
+    name: String,
+    size: androidx.compose.ui.unit.Dp,
+    avatarCache: SnapshotStateMap<Long, ByteArray?>,
+) {
+    ReadOnlyProfileAvatar(name, avatarCache[authorId], size = size)
 }
 
 @Composable
-private fun LogCommentComposerDialog(api: BusinessApi, logId: Long, onDismiss: () -> Unit, onPosted: () -> Unit) {
+private fun LogCommentComposerDialog(
+    api: BusinessApi,
+    logId: Long,
+    replyTarget: JsonObject?,
+    onDismiss: () -> Unit,
+    onPosted: () -> Unit,
+) {
     var content by remember(logId) { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     var error by remember(logId) { mutableStateOf("") }
@@ -570,8 +789,11 @@ private fun LogCommentComposerDialog(api: BusinessApi, logId: Long, onDismiss: (
         ) {
             Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("发表评论", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = C.Ink)
+                    Text(if (replyTarget == null) "发表评论" else "回复评论", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = C.Ink)
                     TextButton(onClick = onDismiss) { Text("取消") }
+                }
+                replyTarget?.obj("author")?.string("display_name")?.takeIf(String::isNotBlank)?.let { targetName ->
+                    Text("回复 $targetName", color = C.Blue, fontSize = 13.sp)
                 }
                 OutlinedTextField(
                     value = content,
@@ -590,7 +812,10 @@ private fun LogCommentComposerDialog(api: BusinessApi, logId: Long, onDismiss: (
                             sending = true
                             error = ""
                             try {
-                                api.post(ROOT + "logs/$logId/comments/", json { addProperty("content", value) })
+                                api.post(ROOT + "logs/$logId/comments/", json {
+                                    addProperty("content", value)
+                                    replyTarget?.let { addProperty("reply_to_id", it.long("id")) }
+                                })
                                 onPosted()
                             } catch (failure: Exception) {
                                 error = failure.businessMessage()

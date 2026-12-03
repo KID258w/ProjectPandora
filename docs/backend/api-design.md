@@ -6,7 +6,7 @@
 
 > **员工 App 操作审计（Issue #30 已实现）**：独立记录 App 成功登录和成功写操作，保存任务、日志等允许恢复的变更前后值，并由 Web 管理员只读核查；与已实现的 Web 管理员操作审计分开，契约见 2.2 节。
 
-> **Issue #20 后端实施更新**：`/api/v1/app/logs/`、`logs/calendar/`、`logs/{id}/`、`logs/{id}/comments/`、`logs/mine/{log_date}/`、`logs/mine/{log_date}/submit/`、`log-viewers/` 与 `tags/` 已实现。日期窗口按服务端 `TIME_ZONE` 的自然日计算。日志列表对本人可返回草稿，对下属只返回已提交；日历标记仅包含已提交。可查看日志的 App 用户可读取和添加评论，评论与日志正文分开保存。创始人创建标签时提交预设颜色，启用标签可修改名称和颜色；改色同步影响已有任务、日志及任务条颜色。启用名称冲突返回 `409`，删除为不可逆停用。首页最近五篇已提交日志通过 `apps.logs.services.recent_submitted_logs` 提供数据源，首页聚合接口属于 Issue #22。
+> **Issue #20 后端实施更新**：`/api/v1/app/logs/`、`logs/calendar/`、`logs/{id}/`、`logs/{id}/comments/`、`logs/{id}/comments/{comment_id}/`、`logs/mine/{log_date}/`、`logs/mine/{log_date}/submit/`、`log-viewers/` 与 `tags/` 已实现。评论 API 按创建时间和 ID 升序返回评论与回复行；App 将每条主评论显示为楼层，所有回复及回复的回复都在对应楼层内同级平铺显示，超过 3 条回复时可展开。回复、删除审计与业务操作同事务写入，接口契约已纳入 `/api/docs/`。日志可见范围、日期窗口和标签规则见 3.3 节；首页最近五篇已提交日志通过 `apps.logs.services.recent_submitted_logs` 提供数据源，首页聚合接口属于 Issue #22。
 
 > **Issue #21 后端实施更新**：第 3.2、4.4 节所列任务、审批、进展、提交/验收、取消、组织候选人与站内通知接口已实现。任务创建、进展和完成提交返回 `201`，其他写操作返回 `200`。任务摘要和详情增加可空的 `estimated_start_at`，表示预计开始时间；普通及下属任务列表支持按预计开始日期与截止日期的起止范围筛选，日期边界均包含在内。未填写预计开始时间的任务不匹配预计开始日期范围筛选。默认仅返回活动任务。通知列表只读取，不自动标记已读；用户点击单条通知时，客户端将该通知 ID 送至 `mark-read/`；打开或浏览通知列表不会自动标记已读。任务详情返回创建人/负责人、状态、标签、审批历史、进展和提交记录；无权访问的详情返回 `404`。任务定义变更历史不保存密码等身份资料。
 
@@ -72,13 +72,14 @@ App 可分别提交或同时提交个人资料字段。一次请求含多个字�
 | 员工筛选/详情/调整 | `GET /api/v1/admin/users/`、`GET, PATCH /api/v1/admin/users/{id}/` |
 | 管理操作审计 | `GET /api/v1/admin/audit-logs/` |
 | App 个人资料、头像与密码 | `GET, PATCH /api/v1/app/me/`、`GET, PUT /api/v1/app/me/avatar/`、`POST /api/v1/app/me/password/` |
-| App 日志与授权查看对象 | `GET /api/v1/app/logs/`、`GET /api/v1/app/logs/calendar/`、`GET /api/v1/app/logs/{id}/`、`GET, POST /api/v1/app/logs/{id}/comments/`、`GET, PUT /api/v1/app/logs/mine/{log_date}/`、`POST /api/v1/app/logs/mine/{log_date}/submit/`、`GET /api/v1/app/log-viewers/` |
+| App 日志与授权查看对象 | `GET /api/v1/app/logs/`、`GET /api/v1/app/logs/calendar/`、`GET /api/v1/app/logs/{id}/`、`GET, POST /api/v1/app/logs/{id}/comments/`、`DELETE /api/v1/app/logs/{id}/comments/{comment_id}/`、`GET, PUT /api/v1/app/logs/mine/{log_date}/`、`POST /api/v1/app/logs/mine/{log_date}/submit/`、`GET /api/v1/app/log-viewers/` |
 | App 标签 | `GET, POST /api/v1/app/tags/`、`PATCH, DELETE /api/v1/app/tags/{id}/` |
 | App 任务、审批及历史 | `GET, POST /api/v1/app/tasks/`、`GET /api/v1/app/tasks/pinned/`、`POST, DELETE /api/v1/app/tasks/{id}/pin/`、`GET /api/v1/app/tasks/subordinates/`、`GET, PATCH /api/v1/app/tasks/{id}/`、`GET /api/v1/app/tasks/{id}/history/`、`GET /api/v1/app/task-approvals/inbox/`、`GET /api/v1/app/task-approvals/outbox/`，以及第 3.2 节所列操作路径 |
 | App 任务通知和人员选择 | `GET /api/v1/app/notifications/`、`GET /api/v1/app/notifications/unread-count/`、`POST /api/v1/app/notifications/mark-read/`、`GET /api/v1/app/organization/assignable-users/`、`GET /api/v1/app/organization/visible-subordinates/` |
 | App 工作视图 | `GET /api/v1/app/work-views/month/`、`GET /api/v1/app/work-views/week/`、`GET /api/v1/app/work-views/day/` |
 | App 每日事项（Issue #8） | `GET, POST /api/v1/app/personal-items/`、`GET, PATCH, DELETE /api/v1/app/personal-items/{id}/`、`POST /api/v1/app/personal-items/{id}/move/` |
-| 公司重要事项管理（管理端） | `GET, POST /api/v1/admin/company-items/`、`GET, PATCH /api/v1/admin/company-items/{id}/`、`POST .../publish/`、`POST .../offline/`、`PUT .../order/`、`POST .../attachments/`、`DELETE .../attachments/{attachment_id}/` |
+| 公司重要事项管理（管理端） | `GET, POST /api/v1/admin/company-items/`、`GET, PATCH /api/v1/admin/company-items/{id}/`、`POST .../publish/`、`POST .../offline/`、`PUT .../order/` |
+| COS 业务附件（管理员 / App） | `POST /api/v1/{admin|app}/attachments/upload-intents/`、`POST /api/v1/{admin|app}/attachments/{id}/complete/`、`GET /api/v1/{admin|app}/attachments/{id}/download-url/` |
 | App 首页数据与公司事项 | `GET /api/v1/app/home/`、`GET /api/v1/app/company-items/`、`GET /api/v1/app/company-items/{id}/`、`GET /api/v1/app/home/company-top-tasks/`、`GET, PUT /api/v1/app/home/personal-focus/`、`GET .../personal-focus/candidates/` |
 | OpenAPI Schema / Swagger UI / ReDoc | `/api/schema/`、`/api/docs/`、`/api/redoc/` |
 
@@ -88,11 +89,14 @@ Issue #8 已实现路由：`GET, POST /api/v1/app/personal-items/`、`GET, PATCH
 
 需求 09 的每日事项接口与首页内嵌月历已由 Issue #8 实现。月历由每日事项日期范围接口读取；`GET /api/v1/app/home/` 中保留的 `personal_daily_items` 是兼容摘要，不是首页完整月历的数据源。每日事项替代首页旧个人重点面板的数据用途，但不复用旧表，也不自动迁移旧个人重点数据。
 
-事项附件后端实现约定（Issue #22）：管理端 `POST .../attachments/` 使用 `multipart/form-data`，字段名 `file`；开发环境文件写入 `MEDIA_ROOT`（默认 `backend/media/`）并由 Django 在 `DEBUG` 下提供 `/media/` 访问，正式部署须改为对象存储或由反向代理提供持久化目录。默认上限 10 MB，类型白名单为 PDF、PNG/JPEG、纯文本、Word、Excel，可用环境变量 `COMPANY_ITEM_ATTACHMENT_MAX_BYTES` 与 `COMPANY_ITEM_ATTACHMENT_MIME_TYPES` 覆盖。该能力及管理端上传/删除 API 保留在后端，但当前 Web 页面和 App 公司事项流程均不提供附件入口；App 正文接口不返回附件元数据或 URL。未来如需增加公司事项详情页及附件上传/下载，另行确认客户端需求和文件访问规则。当前任务模块的材料字段是文字说明，不包含文件附件；如需任务附件，应作为任务模块的独立需求设计上传/下载接口和存储规则。
+公司事项旧版本地 multipart 上传/删除路由已退役。`content_company_item_attachment` 模型暂时保留给 `migrate_legacy_company_item_attachments` 读取旧记录；新 API 只读写 `attachments_businessattachment` 和三类业务关联表。服务器若有旧附件，需在切换前后按[对象存储接入指南](cos-storage-prerequisites.md)完成数据迁移。
+
 | App 组织关系 | `GET /api/v1/app/organization/tree/`、`GET /api/v1/app/organization/members/{id}/`、`GET /api/v1/app/organization/members/{id}/avatar/` |
 | OpenAPI Schema / Swagger UI / ReDoc | `/api/schema/`、`/api/docs/`、`/api/redoc/` |
 
 下文 `/api/v1/...` 中 Issue #6 的认证、me、部门/团队/用户列表与创建已实现；Issue #15 的部门/团队详情与启停、员工筛选与身份/组织调整、管理概况、Web 管理员操作审计及 App 个人资料、头像和密码已实现（契约见 2.1）；Issue #20 的日志和标签接口及 Issue #21 的任务、审批、通知接口已实现；Issue #30 的员工 App 操作审计已实现（见 2.2）。其余未标注已实现的接口不代表已上线。
+
+COS 前置状态（2026-12-04）：桶、子账号策略、本地凭据、Python SDK 依赖和 Web CORS 规则已准备；凭据已通过 PUT、HEAD、GET 连通性验证。业务附件后端、Web、Android 和 OpenAPI 已实现；生产环境变量、旧本地附件迁移结果和浏览器/真机联调仍待部署时处理。详细步骤见[对象存储接入指南](cos-storage-prerequisites.md)。
 
 ### 1.2 通用约定
 
@@ -167,9 +171,9 @@ Issue #1 的账号创建对齐已实现：`POST /api/v1/admin/users/` 使用 `us
 
 员工 App 操作审计独立于 `GET /api/v1/admin/audit-logs/`：后者只返回 Web 管理员的管理操作。新接口只向有效的 Web 管理员令牌开放，不向业务 App 用户开放，不提供新增、修改、删除或恢复审计记录的接口。
 
-系统在成功登录后及成功提交受支持的 App 状态变更后记录操作；写操作的业务变更与审计记录在同一数据库事务中提交，审计写入失败时业务变更一起回滚。审计事件范围为个人资料/头像/密码变更、任务及审批/进度/验收操作、日志创建/保存/提交/编辑/评论，以及创始人标签创建/修改/停用。失败操作、只读请求、无实际变更的重复保存、个人重点排序和通知已读不记录。
+系统在成功登录后及成功提交受支持的 App 状态变更后记录操作；写操作的业务变更与审计记录在同一数据库事务中提交，审计写入失败时业务变更一起回滚。审计事件范围包括个人资料/头像/密码变更、任务及审批/进度/验收操作、日志创建/保存/提交/编辑/评论/回复/本人删评，以及创始人标签创建/修改/停用。回复记录 `reply_to_id` 和操作时目标评论人名称；删评保存删除前正文及 `is_deleted` 状态变更。失败操作、只读请求、无实际变更的重复保存、个人重点排序和通知已读不记录。
 
-`module` 取值：`auth`、`profile`、`tasks`、`logs`、`tags`。`action` 取值：`login`、`create`、`update`、`resubmit`、`approve`、`return`、`progress`、`submit`、`accept`、`cancel`、`comment`、`deactivate`。
+`module` 取值：`auth`、`profile`、`tasks`、`logs`、`tags`。`action` 包括 `login`、`create`、`update`、`resubmit`、`approve`、`return`、`progress`、`submit`、`accept`、`cancel`、`comment`、`delete_comment`、`deactivate`。新建评论和回复均使用 `comment`；删除本人评论或回复使用 `delete_comment`。
 
 #### GET /api/v1/admin/app-operation-logs/
 
@@ -234,7 +238,7 @@ Issue #1 的账号创建对齐已实现：`POST /api/v1/admin/users/` 使用 `us
 | `POST /api/v1/app/personal-items/{id}/move/` | 拖动事项任务条时整体平移日期范围；请求目标起始日，服务端按原跨度计算新结束日 |
 | `DELETE /api/v1/app/personal-items/{id}/` | 删除本人事项；删除确认由客户端负责，服务端物理删除记录 |
 | `GET /api/v1/app/company-items/` | 为“事件纪”提供已发布公司事项列表，最多 10 条 |
-| `GET /api/v1/app/company-items/{id}/` | 返回单条已发布事项正文数据，供列表项在当前页展开；不返回附件元数据或 URL，也不要求跳转到独立详情页 |
+| `GET /api/v1/app/company-items/{id}/` | 返回已发布事项正文及附件元数据（不含下载 URL），在事件纪列表展开 |
 
 首页“任务看版”是根据当前用户承担的未完成任务计算出的最多 10 条，不是管理员维护的全公司排行榜；按当前需求文档规定的来源和截止时间排序。每日事项是员工自行创建的备忘录，首页只预览日期范围覆盖业务时区今天的本人事项，最多五条，创建和管理入口位于个人月历。旧个人重点接口仅为已有客户端兼容保留；新 App 不调用这些接口，也不把其任务数据展示为每日事项。
 
@@ -346,14 +350,15 @@ Content-Type: application/json
 | `GET /api/v1/app/logs/calendar/` | 按 `year`、`month` 返回本人或选中查看对象已提交日志的日期标记 |
 | `GET /api/v1/app/logs/` | 查询本人历史日志或有权查看的下属日志；按用户/日期筛选 |
 | `GET /api/v1/app/logs/{id}/` | 查看日志内容及全部标签名称/颜色；管理者只读且只能查看已提交日志 |
-| `GET /api/v1/app/logs/{id}/comments/` | 按创建时间查询当前用户可见日志的评论；沿用日志本身的可见范围 |
-| `POST /api/v1/app/logs/{id}/comments/` | 为当前用户可见的日志添加评论；作者、权限范围内的管理者均可评论 |
+| `GET /api/v1/app/logs/{id}/comments/` | 分页返回按创建时间、ID 升序排列的评论与回复行；App 按根评论组织楼层，楼层内的回复同级平铺显示 |
+| `POST /api/v1/app/logs/{id}/comments/` | 新增评论；可选 `reply_to_id` 指向同一日志中未删除的评论/回复 |
+| `DELETE /api/v1/app/logs/{id}/comments/{comment_id}/` | 仅作者可软删除自己的评论或回复；保留占位和已有回复 |
 | `GET /api/v1/app/logs/mine/{log_date}/` | 获取本人指定日期日志（含草稿及标签）；未创建时返回空表单态，并返回是否可编辑 |
 | `PUT /api/v1/app/logs/mine/{log_date}/` | 新建或更新本人指定日期唯一日志，可选提交 `tag_ids`；只允许今天、昨天或前天 |
 | `POST /api/v1/app/logs/mine/{log_date}/submit/` | 提交本人指定日期日志；只允许今天、昨天或前天 |
 | `GET /api/v1/app/log-viewers/` | 返回当前用户可选择查看的下属，支持姓名、团队或部门关键词搜索 |
 
-建议日志请求字段：`completed_work`（提交必填）、`next_day_plan`（可选）、`tag_ids`（可选标签 ID 数组）。MVP 不提供关联任务、问题与风险字段、附件和日志正文关键字搜索；标签选择器按标签名称搜索，不提供日志标签筛选。每人每天最多一条。作者可新建、修改及提交业务时区内今天、昨天和前天的日志；该窗口按自然日滚动，不是滚动 72 小时，超过前天的日期及未来日期拒绝修改正文并只读展示。读取本人历史记录仍允许。管理者查询草稿与无日志日期时不应泄露草稿内容；管理者不能修改日志正文，但可通过评论接口对授权范围内已提交日志进行评论。详情返回标签关联名称和颜色；已停用标签不标明状态。更新中省略 `tag_ids` 表示不改关联，空数组表示清空；保存时仅保留已有关系并新增/移除差异。评论长度为 1–2000 个字符；评论列表按创建时间升序，显示评论人姓名、职位和部门/团队（如有），日志作者评论额外标记 `is_log_author=true`。评论不修改日志正文、状态或 `updated_at`，不提供编辑、删除和回复接口。
+建议日志请求字段：`completed_work`（提交必填）、`next_day_plan`（可选）、`tag_ids`（可选标签 ID 数组）。MVP 不提供关联任务、问题与风险字段、附件和日志正文关键字搜索；标签选择器按标签名称搜索，不提供日志标签筛选。每人每天最多一条。作者可新建、修改及提交业务时区内今天、昨天和前天的日志；超过前天的日期及未来日期拒绝修改正文并只读展示。管理者不能修改日志正文，但可评论和回复授权范围内的已提交日志。API 按创建时间、ID 升序返回评论和回复行；App 将主评论作为楼层，楼层内的所有后代回复同级平铺并标明回复对象，不按回复链增加缩进；每层超过 3 条回复时默认显示最早的 3 条，可展开查看全部。`can_delete` 表示当前账号能否删除该评论。评论作者可软删除自己的评论或回复，列表保留占位和既有回复，不返回删除正文，也不允许再直接回复已删除目标。评论不可编辑、不触发通知，也不修改日志正文、状态或 `updated_at`。
 
 ### 3.4 月、周、日工作视图
 
@@ -2673,7 +2678,9 @@ Issue2 不提供 `POST /api/v1/admin/users/{id}/reset-password/`。员工密码�
 
 #### GET /api/v1/app/logs/301/comments/?page=1&page_size=20
 
-仅当前有权读取父日志的 App 用户可读取评论。日志作者可读取本人日志的评论；其他人员仅可读取自己授权范围内的已提交日志评论。评论按创建时间升序返回。读取草稿评论时只有日志作者能通过现有本人日志权限访问。
+评论响应包含 `reply_to`、`is_deleted` 和 `can_delete`。API 评论与回复按创建时间、ID 升序分页返回；App 以主评论分楼，楼层内所有回复同级平铺显示，超过 3 条回复时默认收起多余内容。已删除记录仍返回为占位，分页 `count` 包含占位记录。
+
+仅当前有权读取父日志的 App 用户可读取评论。日志作者可读取本人日志的评论；其他人员仅可读取自己授权范围内的已提交日志评论。接口将评论和回复按创建时间、ID 升序分页返回，已删除记录保留为占位且计入 `count`；App 按根评论组织楼层，并在楼层内按该顺序同级平铺所有后代回复。回复目标关系仍由 `reply_to` 表示，用于显示“回复某人”，不用于增加视觉缩进层级。读取草稿评论时只有日志作者能通过现有本人日志权限访问；`can_delete=true` 仅表示当前登录用户是该条未删除评论的作者。
 
 **请求：** 无 JSON 请求体；支持 `page`、`page_size` 分页参数。
 
@@ -2691,6 +2698,9 @@ Issue2 不提供 `POST /api/v1/admin/users/{id}/reset-password/`。员工密码�
       {
         "id": 7001,
         "content": "辛苦了，客户反馈已经同步到项目群。",
+        "reply_to": null,
+        "is_deleted": false,
+        "can_delete": false,
         "author": {
           "id": 31,
           "display_name": "李组长",
@@ -2700,6 +2710,26 @@ Issue2 不提供 `POST /api/v1/admin/users/{id}/reset-password/`。员工密码�
         },
         "is_log_author": false,
         "created_at": "2026-10-11T18:30:00+08:00"
+      },
+      {
+        "id": 7002,
+        "content": "收到，我今天会跟进。",
+        "reply_to": {
+          "id": 7001,
+          "display_name": "李组长",
+          "is_deleted": false
+        },
+        "is_deleted": false,
+        "can_delete": false,
+        "author": {
+          "id": 42,
+          "display_name": "王同事",
+          "business_role": "employee",
+          "department_name": "产品部",
+          "team_name": "客户端组"
+        },
+        "is_log_author": false,
+        "created_at": "2026-10-11T18:32:00+08:00"
       }
     ]
   },
@@ -2707,21 +2737,22 @@ Issue2 不提供 `POST /api/v1/admin/users/{id}/reset-password/`。员工密码�
 }
 ```
 
-`is_log_author=true` 表示评论由该日志作者发布，App 将该评论标记为“日志本人”。评论人姓名、业务职位及当前部门/团队由用户资料返回；不会返回手机号或身份证号。
+`is_log_author=true` 表示评论由该日志作者发布，App 将该评论标记为“日志本人”。`reply_to` 为 `null` 表示主评论；否则包含被回复评论/回复的 ID、目标作者显示名及删除状态。App 以每条主评论作为楼层，将该楼层的全部后代回复按创建时间、ID 升序同级平铺；回复仍可继续回复，客户端显示“甲 回复 乙”以标明目标，不按回复链增加缩进。某楼层超过 3 条回复时默认展示最早的 3 条，用户可展开全部。`is_deleted=true` 时 `content` 为 `null`，App 显示“该评论已删除”；作者信息与回复关系仍返回以保留对话上下文。`can_delete=true` 仅对当前登录用户自己的未删除评论返回。评论人姓名、业务职位及当前部门/团队由用户资料返回；不会返回手机号或身份证号。
 
 #### POST /api/v1/app/logs/301/comments/
 
-日志作者和当前权限范围内能读取该日志的 App 用户都可以评论。下属草稿和越权日志仍按现有日志可见性规则拒绝访问。评论与日志正文分开保存，不受日志正文三日编辑窗口限制，不改变日志状态或更新时间；评论不可修改、删除或回复。
+日志作者和当前权限范围内能读取该日志的 App 用户都可以评论或回复。请求可选传 `reply_to_id`；省略或传 `null` 时创建主评论，传 ID 时创建对目标评论或回复的回复。目标必须属于同一日志且未删除，否则返回 `400`。App 将所有后代回复放在被回复对象所属的根评论楼层内，按创建时间、ID 升序同级平铺；`reply_to` 用于标明具体回复对象。下属草稿和越权日志仍按现有日志可见性规则拒绝访问。评论与日志正文分开保存，不受日志正文三日编辑窗口限制，不改变日志状态或更新时间；评论不可编辑。评论创建和回复不触发通知。
 
 **请求 JSON**
 
 ```json
 {
-  "content": "辛苦了，客户反馈已经同步到项目群。"
+  "content": "收到，我今天会跟进。",
+  "reply_to_id": 7001
 }
 ```
 
-`content` 去除首尾空格后必填，长度为 1–2000 个字符。空内容或超长内容返回 `400`；对象不存在、草稿对当前用户不可见或超出组织范围时返回 `404`。
+`content` 去除首尾空格后必填，长度为 1–2000 个字符。`reply_to_id` 可省略或为 `null` 以创建主评论；目标 ID 必须属于同一日志并且尚未删除，否则返回 `400`。空内容或超长内容返回 `400`；日志不存在、草稿对当前用户不可见或超出组织范围时返回 `404`。
 
 **响应 JSON（HTTP 201）**
 
@@ -2730,21 +2761,48 @@ Issue2 不提供 `POST /api/v1/admin/users/{id}/reset-password/`。员工密码�
   "code": 201,
   "message": "success",
   "data": {
-    "id": 7001,
-    "content": "辛苦了，客户反馈已经同步到项目群。",
-    "author": {
-      "id": 31,
+    "id": 7002,
+    "content": "收到，我今天会跟进。",
+    "reply_to": {
+      "id": 7001,
       "display_name": "李组长",
-      "business_role": "team_leader",
+      "is_deleted": false
+    },
+    "is_deleted": false,
+    "can_delete": true,
+    "author": {
+      "id": 42,
+      "display_name": "王同事",
+      "business_role": "employee",
       "department_name": "产品部",
       "team_name": "客户端组"
     },
     "is_log_author": false,
-    "created_at": "2026-10-11T18:30:00+08:00"
+    "created_at": "2026-10-11T18:32:00+08:00"
   },
   "requestId": "<uuid>"
 }
 ```
+
+#### DELETE /api/v1/app/logs/301/comments/7001/
+
+只有评论或回复的作者可以删除该记录；日志作者、创始人、管理员或其他有权查看日志的人员都不能删除他人的评论。删除采用软删除以保留父子关系和现有回复；列表以“该评论已删除”占位，隐藏正文，保留作者、时间和回复目标信息。删除主评论或任一回复均不级联删除已有回复；被删除记录不再接受新的直接回复。该操作写入员工 App 操作审计，保存删除前内容与删除结果，供 Web 管理员按既有审计权限人工核查，不提供一键恢复。删除评论不会触发通知或修改日志正文、状态和更新时间。
+
+**响应 JSON（HTTP 200）**
+
+```json
+{
+  "code": 200,
+  "message": "success",
+  "data": {
+    "id": 7001,
+    "is_deleted": true
+  },
+  "requestId": "<uuid>"
+}
+```
+
+不是该评论作者时返回 `403`；评论不存在或不属于路径中的日志时返回 `404`。重复删除已删除的本人评论按幂等成功处理。
 
 #### GET /api/v1/app/logs/mine/2026-10-11/
 
@@ -3455,15 +3513,40 @@ Issue2 不提供 `POST /api/v1/admin/users/{id}/reset-password/`。员工密码�
 
 以上业务接口示例统一采用 `code/message/data/requestId` 外壳。成功时 `code` 为 `200`、`message` 为 `success`；分页接口的 `count/next/previous/results` 位于 `data` 内。失败时 `code` 与 HTTP 状态码一致，例如 `400`、`401`、`403`、`404`、`409`，`data` 内放错误详情。`requestId` 为每次请求生成的追踪标识，应同时写入后端日志。
 
-`/api/schema/` 返回 OpenAPI 文档本身，`/api/docs/` 和 `/api/redoc/` 返回 HTML，因此它们不套业务响应外壳。文件上传请求使用 `multipart/form-data`，其 JSON 响应仍使用统一外壳。
+`/api/schema/` 返回 OpenAPI 文档本身，`/api/docs/` 和 `/api/redoc/` 返回 HTML，因此它们不套业务响应外壳。头像二进制上传使用 `multipart/form-data`；业务附件通过 JSON 申请授权，由客户端直接 PUT 文件内容到 COS。
+
+### 5.1 COS 业务附件（已实现）
+
+业务接口已写入 Swagger / OpenAPI Schema。每个文件的上传意向单独校验类型和大小；最多 10 个文件的数量限制在父对象保存或更新时按最终关联集合校验。
+
+#### 上传授权与完成确认
+
+Web 管理员与 App 业务用户分别使用各自的认证空间申请上传授权，不向客户端返回 COS 永久密钥。
+
+| 方法与路径 | 用途 |
+|---|---|
+| `POST /api/v1/admin/attachments/upload-intents/` | Web 管理员为 `company_item` 附件申请临时上传授权 |
+| `POST /api/v1/admin/attachments/{id}/complete/` | 后端用 COS `HEAD` 核对对象存在、字节数与 MIME 后，将附件标记为可关联 |
+| `GET /api/v1/admin/attachments/{id}/download-url/` | 管理员下载任意状态公司事项中的已关联附件 |
+| `POST /api/v1/app/attachments/upload-intents/` | App 为 `task_definition` 或 `task_submission` 附件申请临时上传授权；任务成果必须提交 `task_id` 并校验任务及负责人权限 |
+| `POST /api/v1/app/attachments/{id}/complete/` | 后端核对已上传对象并确认其可关联 |
+| `GET /api/v1/app/attachments/{id}/download-url/` | 按已关联的任务、成果或已发布事项校验可见权限后签发短时下载地址 |
+
+上传意向请求提交 `purpose`、原始文件名、字节数和 MIME 类型；任务修改或成果上传同时提交 `task_id`。响应包含附件 ID、仅对此对象和 PUT 操作有效的签名地址、所需 `Content-Type` 请求头及过期时间。客户端 PUT 成功后调用无请求正文的完成确认接口；后端通过 SDK 执行 `HEAD`，实际大小或类型不符合申请时拒绝关联并安排对象清理。上传地址有效期 15 分钟，下载地址有效期 5 分钟；数据库和详情 API 均不保存或返回永久 URL。
+
+创建/编辑公司事项、创建/编辑任务和提交任务成果时，请求携带 `attachment_ids` 数组完成关联。服务端校验附件上传者、用途、对象状态、最终数量上限和归属；事项或任务编辑仅可保留本对象已关联的 ID，不能借此转移到另一业务对象。创建事项/任务前已上传但未关联的附件以上传者和用途暂存；表单取消后 24 小时仍未关联的对象及记录由 `cleanup_business_attachments` 清理命令删除。移除已关联附件时先撤销业务可见性，再删除 COS 对象；删除失败进入可重试状态。
+
+任务详情与成果记录只返回 `id`、`original_name`、`mime_type`、`size_bytes` 等展示元数据。用户点击下载时再请求短时地址；后端按任务既有 `visible_task` 规则校验，且仅允许已有权查看该成果/事项详情的人下载。事件纪仅当事项处于已发布状态时向 App 用户提供下载授权。Web 通过短时 PUT 访问 COS，浏览器联调需确认桶 CORS 允许 Web 生产域名发送 PUT 和 `Content-Type`；Android 原生网络请求不受浏览器 CORS 限制。
+
+每个业务附件组最多 10 个文件、每个文件最多 10 MiB，类型白名单为 PDF、PNG、JPEG、TXT、DOC、DOCX、XLS、XLSX。前端提示不能替代后端校验。旧版 `MEDIA_ROOT` 文件的线上迁移和 COS 环境变量配置见[对象存储接入指南](cos-storage-prerequisites.md)。
 
 ## 6. 联调前待定项
 
 1. 管理员与业务用户采用独立 Django 用户模型还是同一认证表的类型隔离；JWT 的受众和密钥策略。
 2. 组织调整后，历史日志/任务查看权限按当前组织关系还是创建时组织快照计算。
-3. 事项附件的正式存储介质（当前开发期使用本地 `MEDIA_ROOT`，正式环境需确定对象存储与清理策略），以及 AI 厂商数据留存、MBTI 题目和计分方案。
+3. AI 厂商数据留存、MBTI 题目和计分方案。
 4. 精确分页上限、字段长度、错误码清单、访问频率限制和刷新令牌有效期。
 
 ## 7. 与 Swagger 的关系
 
-本设计稿是接口契约讨论稿。开发接口时应在 DRF View/Serializer 上补充中文 `summary`、`description`、参数和响应 Schema，使 `/api/docs/` 中的契约与实现同步；不要把本文档中尚未实现的路径当成 Swagger 已提供的接口。使用步骤见 [`swagger-guide.md`](../cooperate/swagger-guide.md)。
+本设计稿包含已实现接口和仍在讨论中的接口；已实现的业务附件路由已在 DRF View/Serializer 上补充中文 `summary`、`description`、参数和响应 Schema，并出现在 `/api/docs/`。其他未实现路径不代表 Swagger 已提供。使用步骤见 [`swagger-guide.md`](../cooperate/swagger-guide.md)。

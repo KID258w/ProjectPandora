@@ -9,7 +9,8 @@
 - 认证基础：Simple JWT，提供获取和刷新令牌接口。
 - 接口文档：OpenAPI、Swagger UI、ReDoc。
 - 已有公开健康检查：`GET /api/health/`。
-- 已建立自定义用户模型，当前登录名使用 `username`，并有 `display_name` 字段；Issue #6 已落地管理员/业务账号隔离、账号录入、部门/团队列表与创建。完整组织管理、RBAC 和后续业务模块仍未实现。
+- 已建立自定义用户模型，当前登录名使用 `username`，并有 `display_name` 字段；已实现管理员/业务账号隔离、账号与组织管理、日志及楼中楼评论、任务/审批/成果提交、通知、工作视图和公司事项。
+- 公司事项、任务定义和任务成果附件通过私有 COS 保存文件；后端负责临时上传/下载授权、关联权限和孤儿清理。开发机使用自己的 `.env`；生产服务器还需单独配置 COS 凭据并设置定时清理，参见[对象存储接入指南](cos-storage-prerequisites.md)。
 - Vue 本地开发地址 `http://localhost:5173` 与 `http://127.0.0.1:5173` 已加入 CORS 白名单。
 - Windows 本地开发使用 Django `runserver`。Gunicorn 依赖只在非 Windows 环境安装，供后续 Linux/Docker 部署使用。
 

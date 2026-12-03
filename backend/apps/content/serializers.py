@@ -1,18 +1,21 @@
 from rest_framework import serializers
 
 from apps.accounts.api_serializers import StrictInputMixin
+from apps.attachments.serializers import AttachmentMetadataSerializer
 
 
 class ItemCreateInputSerializer(StrictInputMixin, serializers.Serializer):
     title = serializers.CharField(max_length=200, allow_blank=False, trim_whitespace=True)
     summary = serializers.CharField(max_length=300, allow_blank=False, trim_whitespace=True)
     body = serializers.CharField(allow_blank=False, trim_whitespace=True)
+    attachment_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), required=False, allow_empty=True)
 
 
 class ItemUpdateInputSerializer(StrictInputMixin, serializers.Serializer):
     title = serializers.CharField(max_length=200, allow_blank=False, trim_whitespace=True, required=False)
     summary = serializers.CharField(max_length=300, allow_blank=False, trim_whitespace=True, required=False)
     body = serializers.CharField(allow_blank=False, trim_whitespace=True, required=False)
+    attachment_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), required=False, allow_empty=True)
 
 
 class PublishInputSerializer(StrictInputMixin, serializers.Serializer):
@@ -27,19 +30,6 @@ class OrderInputSerializer(StrictInputMixin, serializers.Serializer):
     item_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), allow_empty=False)
 
 
-class AttachmentUploadInputSerializer(StrictInputMixin, serializers.Serializer):
-    file = serializers.FileField()
-
-
-class AttachmentSerializer(serializers.Serializer):
-    id = serializers.IntegerField()
-    company_item_id = serializers.IntegerField()
-    original_name = serializers.CharField()
-    mime_type = serializers.CharField()
-    size_bytes = serializers.IntegerField()
-    url = serializers.CharField()
-
-
 class ItemBriefSerializer(serializers.Serializer):
     id = serializers.IntegerField()
     title = serializers.CharField()
@@ -51,7 +41,7 @@ class ItemBriefSerializer(serializers.Serializer):
 
 class ItemDetailSerializer(ItemBriefSerializer):
     body = serializers.CharField()
-    attachments = AttachmentSerializer(many=True)
+    attachments = AttachmentMetadataSerializer(many=True)
     offline_at = serializers.DateTimeField(allow_null=True)
     offline_reason = serializers.CharField()
     created_at = serializers.DateTimeField()
@@ -65,6 +55,7 @@ class ItemSavedSerializer(serializers.Serializer):
     body = serializers.CharField()
     status = serializers.CharField()
     sort_order = serializers.IntegerField()
+    attachments = AttachmentMetadataSerializer(many=True)
     created_at = serializers.DateTimeField()
     updated_at = serializers.DateTimeField()
 
@@ -106,3 +97,4 @@ class AppItemSummarySerializer(serializers.Serializer):
 
 class AppItemDetailSerializer(AppItemSummarySerializer):
     body = serializers.CharField()
+    attachments = AttachmentMetadataSerializer(many=True)

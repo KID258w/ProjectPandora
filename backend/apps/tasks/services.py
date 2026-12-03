@@ -6,6 +6,8 @@ from rest_framework.exceptions import NotFound, PermissionDenied, ValidationErro
 
 from apps.accounts.authentication import has_complete_supervisor_chain
 from apps.accounts.models import User
+from apps.attachments.models import TaskAttachmentLink
+from apps.attachments.services import attachment_metadata
 from apps.logs.views import descendants
 from apps.tags.models import TaskTag
 from apps.tags.services import validate_tag_ids
@@ -217,18 +219,36 @@ def task_detail(task):
         completed_at=task.completed_at, cancelled_at=task.cancelled_at,
         cancellation_reason=task.cancellation_reason, created_at=task.created_at, updated_at=task.updated_at,
         tags=task_tags(task),
+        attachments=[
+            attachment_metadata(link.attachment)
+            for link in TaskAttachmentLink.objects.filter(task=task).select_related("attachment")
+        ],
         approval_history=[{"id": r.pk, "round": r.round, "approver": user_brief(r.approver),
                            "decision": r.decision, "comment": r.comment,
                            "submitted_at": r.created_at, "decided_at": r.decided_at}
                           for r in task.approval_records.select_related("approver")],
         updates=[{"id": row.pk, "author": user_brief(row.author), "content": row.content,
                   "created_at": row.created_at} for row in task.updates.select_related("author")],
-        submissions=[{"id": row.pk, "submitted_by": user_brief(row.submitted_by),
-                      "completion_note": row.completion_note, "materials_note": row.materials_note,
-                      "review_status": row.review_status, "reviewed_by": user_brief(row.reviewed_by) if row.reviewed_by else None,
-                      "review_comment": row.review_comment, "submitted_at": row.submitted_at, "reviewed_at": row.reviewed_at}
-                     for row in task.submissions.select_related("submitted_by", "reviewed_by")])
+        submissions=[task_submission_data(row) for row in task.submissions.select_related("submitted_by", "reviewed_by")])
     return data
+
+
+def task_submission_data(row):
+    return {
+        "id": row.pk,
+        "submitted_by": user_brief(row.submitted_by),
+        "completion_note": row.completion_note,
+        "materials_note": row.materials_note,
+        "review_status": row.review_status,
+        "reviewed_by": user_brief(row.reviewed_by) if row.reviewed_by else None,
+        "review_comment": row.review_comment,
+        "submitted_at": row.submitted_at,
+        "reviewed_at": row.reviewed_at,
+        "attachments": [
+            attachment_metadata(link.attachment)
+            for link in row.attachment_links.select_related("attachment").all()
+        ],
+    }
 
 
 def json_value(value):
