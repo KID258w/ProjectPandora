@@ -33,4 +33,5 @@
 
 ## Open Questions
 
+- **附件存储技术前置（2026-12-03）**：COS 桶、CAM 子账号、本地凭据和 Web CORS 已准备，PUT、HEAD、GET 连通性验证通过；当前 change 仍不包含客户端附件流程，现有接口也尚未接入 COS。后续附件业务范围确认后另建 Issue/change，详见[对象存储前置记录](../../../docs/backend/cos-storage-prerequisites.md)。
 - 后续如启用附件工作流，须另行确定详情页、文件格式/大小和下载权限；任务材料附件应归入任务模块需求。

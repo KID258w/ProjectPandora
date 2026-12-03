@@ -6,6 +6,7 @@
 - [x] 1.4 Add backend tests for event coverage, snapshot accuracy, atomicity, redaction and failure paths.
 - [x] 1.5 Preserve tag association IDs and operation-time names in App audit before/after snapshots, and resolve legacy numeric-only values on read.
 - [x] 1.6 Preserve task assignee IDs and operation-time names in App audit before/after snapshots, and resolve legacy numeric-only values on read.
+- [ ] 1.7 Record successful log replies with their reply target and record an employee's own comment/reply deletion with the pre-delete content and deletion result.
 
 ## 2. Administrator API
 

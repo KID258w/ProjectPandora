@@ -6,6 +6,8 @@
 - [x] 1.4 Implement manager subordinate-log queries for submitted records only, scoped through the organization hierarchy.
 - [ ] 1.5 Ensure the log API and editor contain only completed work for the selected log date and optional next-day plan; omit task and issue/risk fields. Backend API complete; Android editor pending.
 - [x] 1.6 Add the separate `DailyLogComment` entity and migration, plus visibility-scoped comment list/create APIs with commenter profile and log-author marker.
+- [ ] 1.7 Extend comments with a self-referencing reply target and soft-delete state; validate same-log, undeleted reply targets and return flat chronological comment/reply data.
+- [ ] 1.8 Add author-only comment/reply deletion API; retain deleted placeholders and existing replies, reject new replies to deleted targets, and write before/after values to App operation audit.
 
 ## 2. Android workflows
 
@@ -16,14 +18,16 @@
 - [x] 2.5 Refine selected-date actions: show plus for empty/draft personal dates, open submitted logs in detail first with a conditional Modify action, and replace text year/month fields with side-by-side vertical wheels.
 - [x] 2.6 Hide the main bottom navigation while a log editor or read-only detail is open, then restore it on return to the calendar.
 - [x] 2.7 Show the comment list immediately after log detail, add a fixed input-style entry that opens the comment form, and keep the conditional fixed Modify action; display commenter role and the “日志本人” label.
+- [ ] 2.8 Add flat replies with “A 回复 B” labels, own-comment delete actions and deleted placeholders; preserve existing replies and do not send comment notifications.
 
 ## 3. Integration and verification
 
 - [x] 3.1 Provide a query/API for the home panel to read the current user's latest five submitted log summaries. Backend query: `apps.logs.services.recent_submitted_logs`; aggregation is Issue #22.
 - [ ] 3.2 Verify view APIs do not read or expose log content, summaries, status, or associations.
-- [ ] 3.3 Test uniqueness, required field, draft privacy, edits/backfill within the three-date window, freeze after the window, year/month navigation, person search scope, role scopes, and forbidden operations.
-- [ ] 3.4 Run an end-to-end create-draft-submit-edit-and-manager-read scenario, including denied draft access.
+- [ ] 3.3 Test uniqueness, required field, draft privacy, edits/backfill within the three-date window, freeze after the window, year/month navigation, person search scope, role scopes, reply-target validation, author-only deletion, retained replies, deleted-target reply denial, and forbidden operations.
+- [ ] 3.4 Run an end-to-end create-draft-submit-comment-reply-delete-and-manager-read scenario, including denied draft access and denied deletion of another person's comment.
 - [x] 3.5 Update the daily-log requirement, API/database documentation, OpenSpec proposal/design/spec, and this task list for log comments.
+- [x] 3.6 Update the daily-log, home-panel, audit, API, database, and OpenSpec documentation for replies and author-only comment deletion.
 
 ## 4. Prototype scope
 

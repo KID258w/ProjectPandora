@@ -7,6 +7,7 @@ drf-spectacular[sidecar]>=0.30,<0.31
 django-cors-headers>=4.7,<5.0
 Pillow>=10.0,<13.0
 python-dotenv>=1.0,<2.0
+cos-python-sdk-v5>=1.9.46,<2.0
 gunicorn>=23,<24; sys_platform != "win32"
 
 # 测试与覆盖率：pytest 兼容现有 unittest/APITestCase，Python 3.11 基线可用

@@ -132,7 +132,7 @@ The system SHALL allow any authenticated App user who can read a log to list and
 - **THEN** the server rejects access and does not expose or create comments
 
 ### Requirement: Comments preserve the log record
-Comments SHALL be separate immutable records. Adding a comment SHALL NOT modify the log content, status, or last-updated time. Comment content SHALL contain 1 to 2000 characters.
+Comments and replies SHALL be stored separately from the log. Adding, replying to, or deleting a comment SHALL NOT modify the log content, status, or last-updated time. Comment content SHALL contain 1 to 2000 characters.
 
 #### Scenario: User adds a valid comment
 - **WHEN** a user submits a non-blank comment of at most 2000 characters
@@ -142,8 +142,41 @@ Comments SHALL be separate immutable records. Adding a comment SHALL NOT modify 
 - **WHEN** a user submits a blank comment or content longer than 2000 characters
 - **THEN** the server rejects the request and creates no comment
 
+### Requirement: Users can reply to comments without nested presentation
+Any user who can read a log SHALL be able to reply to an undeleted comment or reply on that same log. The response SHALL identify the reply target. The client SHALL display all comments and replies in chronological order without deeper indentation and SHALL label replies as “甲 回复 乙”. Commenting and replying SHALL NOT create notifications.
+
+#### Scenario: User replies to a comment or a reply
+- **WHEN** a user replies to an undeleted comment or reply belonging to a readable log
+- **THEN** the system stores the reply relationship, shows the target author's display name, and displays the reply flat in chronological order
+
+#### Scenario: User replies to an inaccessible, cross-log, or deleted target
+- **WHEN** a user submits a reply whose target is outside the current log, unreadable, or deleted
+- **THEN** the server rejects the request and creates no reply
+
+### Requirement: Comment authors may delete only their own comments
+An authenticated user MAY delete only a comment or reply they authored. Log authors, founders, administrators, and other readers SHALL NOT delete another person's comment through the App.
+
+#### Scenario: Author deletes their own comment
+- **WHEN** a user deletes a comment or reply they authored
+- **THEN** the server accepts the request
+
+#### Scenario: User tries to delete another author's comment
+- **WHEN** a reader who did not author a comment or reply attempts to delete it
+- **THEN** the server rejects the operation and preserves the record
+
+### Requirement: Deletion preserves discussion context and audit history
+Deleting a comment or reply SHALL retain its relationship as a placeholder, hide its body from comment-list responses, and preserve existing replies without cascading deletion. A deleted record SHALL NOT accept new direct replies. The successful deletion SHALL be recorded in the restricted App operation audit with before/after data.
+
+#### Scenario: Author deletes a comment that has replies
+- **WHEN** the comment author deletes their comment or reply
+- **THEN** the comment body is hidden and shown as “该评论已删除”, existing replies remain visible, and no new reply can target the deleted record
+
+#### Scenario: User deletes a comment without replies
+- **WHEN** the author deletes their comment or reply with no replies
+- **THEN** the comment remains as a deleted placeholder and its body is not returned by the normal comment API
+
 ### Requirement: Comments identify their authors
-Each comment SHALL show its author's name, role, department/team when available, and creation time. A comment written by the log author SHALL be marked as “日志本人”.
+Each comment SHALL show its author's name, role, department/team when available, and creation time. A comment written by the log author SHALL be marked as “日志本人”. Each reply SHALL additionally identify the target author's display name; deleted placeholders SHALL retain author/time/reply context while hiding the body.
 
 #### Scenario: Log author writes a comment
 - **WHEN** the log author posts a comment
