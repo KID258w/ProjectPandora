@@ -41,6 +41,7 @@ class AppAccountContractTest {
         val user = response.data.toBusinessUser()
 
         assertEquals(200, response.code)
+        assertEquals(42L, user.userId)
         assertEquals("zhangsan", user.account)
         assertEquals("张三", user.name)
         assertEquals("员工", user.role)

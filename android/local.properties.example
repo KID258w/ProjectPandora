@@ -1,0 +1,20 @@
+# Copy this file to local.properties. The real local.properties is ignored by Git.
+# The default API URL is 127.0.0.1 and works with `adb reverse tcp:8000 tcp:8000`.
+# pandoraApiBaseUrl=http://127.0.0.1:8000/
+
+# EMAS Android application credentials (the same Android app registered in EMAS).
+pandoraEmasAppKey=
+pandoraEmasAppSecret=
+
+# Huawei App ID from Huawei AppGallery Connect. The matching signing certificate
+# SHA-256 fingerprint must also be registered in the Huawei console.
+pandoraHuaweiAppId=
+
+# OPPO client credentials: AppKey and AppSecret. Do not put OPPO MasterSecret here;
+# MasterSecret belongs only in the EMAS console's OPPO channel configuration.
+pandoraOppoAppKey=
+pandoraOppoAppSecret=
+
+# vivo client credentials. The EMAS console separately uses the vivo AppSecret.
+pandoraVivoAppId=
+pandoraVivoAppKey=

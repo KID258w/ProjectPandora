@@ -10,6 +10,7 @@ data class BusinessUser(
     val idNumberMasked: String? = null,
     val isActive: Boolean = true,
     val accountCreatedDate: String? = null,
+    val userId: Long? = null,
 ) {
     val organization: String
         get() = listOfNotNull(department, team).joinToString(" · ").ifEmpty { "公司" }

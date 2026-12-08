@@ -1,5 +1,6 @@
 package com.projectpandora.app.navigation
 
+import android.app.Activity
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -8,6 +9,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -24,6 +28,7 @@ import com.projectpandora.app.feature.organization.OrganizationRelationshipsScre
 import com.projectpandora.app.feature.profile.*
 import com.projectpandora.app.feature.tasks.TaskCenterScreen
 import com.projectpandora.app.feature.views.ViewsScreen
+import com.projectpandora.app.PandoraPushManager
 import com.projectpandora.app.ui.*
 import com.projectpandora.app.ui.theme.PandoraColors as C
 import kotlinx.coroutines.delay
@@ -45,7 +50,10 @@ private object AccountRoute {
 fun PandoraApp(
     startupDelayMillis: Long = 1000L,
     accountRepository: AccountRepository? = null,
+    openNotificationsRequestId: Int = 0,
 ) {
+    val activity = LocalContext.current as? Activity
+    val lifecycleOwner = LocalLifecycleOwner.current
     val context = LocalContext.current.applicationContext
     val tokenStorage = remember(context) { AndroidTokenStorage(context) }
     val preferences = remember(context) { AccountPreferences(context) }
@@ -70,6 +78,9 @@ fun PandoraApp(
     val selectedTab = MainTab.entries.find { it.route == route }
     var hideBottomBar by remember { mutableStateOf(false) }
     val user = model.user
+    var lastPushUserId by remember { mutableStateOf<Long?>(null) }
+    val latestPushUserId by rememberUpdatedState(user?.userId)
+    val latestLastPushUserId by rememberUpdatedState(lastPushUserId)
     val canViewOrganizationRelationships = user != null
     fun resetTo(destination: String) {
         nav.navigate(destination) { popUpTo(nav.graph.id) { inclusive = true }; launchSingleTop = true }
@@ -93,6 +104,31 @@ fun PandoraApp(
             route !in setOf(AccountRoute.LAUNCH, AccountRoute.WELCOME, AccountRoute.LOGIN)
         ) {
             resetTo(AccountRoute.LOGIN)
+        }
+    }
+    LaunchedEffect(activity, accountRepository, model.initializing, user?.userId) {
+        if (accountRepository == null && activity != null && !model.initializing) {
+            val currentUserId = user?.userId
+            if (currentUserId != null || lastPushUserId != null) {
+                PandoraPushManager.syncAccount(activity, currentUserId)
+            }
+            lastPushUserId = currentUserId
+        }
+    }
+    DisposableEffect(activity, lifecycleOwner, accountRepository, model.initializing) {
+        if (accountRepository == null && activity != null && !model.initializing) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    val currentUserId = latestPushUserId
+                    if (currentUserId != null || latestLastPushUserId != null) {
+                        PandoraPushManager.syncAccount(activity, currentUserId)
+                    }
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        } else {
+            onDispose { }
         }
     }
     LaunchedEffect(route) { hideBottomBar = false }
@@ -123,7 +159,8 @@ fun PandoraApp(
                     user?.let { HomeScreen(it, businessApi, { id -> nav.navigate("task-center/$id") },
                         { date -> if (date.isBlank()) selectTab(MainTab.LOGS) else nav.navigate("log-detail/$date") },
                         { id -> nav.navigate("approval-task/$id") },
-                        notificationRefreshKey = notificationRefreshKey) }
+                        notificationRefreshKey = notificationRefreshKey,
+                        openNotificationsRequestId = openNotificationsRequestId) }
                 }
                 composable(MainTab.VIEWS.route) {
                     ViewsScreen(
