@@ -53,13 +53,19 @@ import androidx.lifecycle.repeatOnLifecycle
 private const val ROOT = "api/v1/app/"
 
 @Composable
-fun HomeScreen(user: BusinessUser, api: BusinessApi, onTask: (Long) -> Unit, onLog: (String) -> Unit, onApprovalTask: (Long) -> Unit = onTask, notificationRefreshKey: Int = 0) {
+fun HomeScreen(user: BusinessUser, api: BusinessApi, onTask: (Long) -> Unit, onLog: (String) -> Unit, onApprovalTask: (Long) -> Unit = onTask, notificationRefreshKey: Int = 0, openNotificationsRequestId: Int = 0) {
     var page by remember { mutableStateOf("home") }
     var reload by remember { mutableIntStateOf(0) }
     var unreadNotificationCount by remember { mutableLongStateOf(0L) }
     var homeData by remember { mutableStateOf<JsonObject?>(null) }
     var homeLoading by remember { mutableStateOf(true) }
     var homeError by remember { mutableStateOf("") }
+    LaunchedEffect(openNotificationsRequestId) {
+        if (openNotificationsRequestId > 0) {
+            page = "notifications"
+            reload++
+        }
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->

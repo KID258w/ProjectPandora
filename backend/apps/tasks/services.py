@@ -1,5 +1,6 @@
 from datetime import datetime
 
+from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
@@ -127,22 +128,35 @@ def create_approval_round(task):
         raise ValidationError("创建人直属上级不可用，无法送审。")
     last = task.approval_records.order_by("-round").first()
     record = TaskApprovalRecord.objects.create(task=task, round=(last.round + 1 if last else 1), approver=approver)
-    TaskNotification.objects.create(recipient=approver, task=task,
-        notification_type=TaskNotification.Type.APPROVAL_REQUIRED,
-        event_key=f"approval:{task.pk}:{record.round}")
+    create_task_notification(
+        task,
+        approver,
+        TaskNotification.Type.APPROVAL_REQUIRED,
+        f"approval:{task.pk}:{record.round}",
+    )
     return record
 
 
 def create_task_notification(task, recipient, notification_type, event_key, submission=None):
     if recipient is None:
         return None
-    notification, _ = TaskNotification.objects.get_or_create(event_key=event_key, defaults={
+    notification, created = TaskNotification.objects.get_or_create(event_key=event_key, defaults={
         "recipient_id": recipient.pk if isinstance(recipient, User) else recipient,
         "task": task,
         "submission": submission,
         "notification_type": notification_type,
     })
+    if created:
+        transaction.on_commit(
+            lambda notification_id=notification.pk: _dispatch_task_notification_push(notification_id)
+        )
     return notification
+
+
+def _dispatch_task_notification_push(notification_id):
+    from apps.push.services import dispatch_task_notification_push
+
+    dispatch_task_notification_push(notification_id)
 
 
 def resolve_task_notifications(task, notification_types=None, submission=None, *, recipient_ids=None):

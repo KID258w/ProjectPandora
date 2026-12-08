@@ -90,6 +90,36 @@ jobs:
               ;;
           esac
 
+      # Fail instead of producing an APK with EMAS disabled or vendor channels silently skipped.
+      - name: 校验移动推送 Secrets
+        env:
+          PANDORA_EMAS_APP_KEY: ${{ secrets.PANDORA_EMAS_APP_KEY }}
+          PANDORA_EMAS_APP_SECRET: ${{ secrets.PANDORA_EMAS_APP_SECRET }}
+          PANDORA_HUAWEI_APP_ID: ${{ secrets.PANDORA_HUAWEI_APP_ID }}
+          PANDORA_OPPO_APP_KEY: ${{ secrets.PANDORA_OPPO_APP_KEY }}
+          PANDORA_OPPO_APP_SECRET: ${{ secrets.PANDORA_OPPO_APP_SECRET }}
+          PANDORA_VIVO_APP_ID: ${{ secrets.PANDORA_VIVO_APP_ID }}
+          PANDORA_VIVO_APP_KEY: ${{ secrets.PANDORA_VIVO_APP_KEY }}
+        run: |
+          missing=()
+          for key in \
+            PANDORA_EMAS_APP_KEY \
+            PANDORA_EMAS_APP_SECRET \
+            PANDORA_HUAWEI_APP_ID \
+            PANDORA_OPPO_APP_KEY \
+            PANDORA_OPPO_APP_SECRET \
+            PANDORA_VIVO_APP_ID \
+            PANDORA_VIVO_APP_KEY; do
+            if [ -z "${!key}" ]; then
+              missing+=("$key")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            printf '::error::缺少 GitHub Actions Secrets：%s\n' "${missing[*]}"
+            exit 1
+          fi
+          echo "移动推送 Secrets 已配置（不会输出密钥值）。"
+
       # 仓库里 gradlew 没有可执行位，Linux runner 上必须补
       - name: 修正 gradlew 执行权限
         working-directory: android
@@ -97,6 +127,14 @@ jobs:
 
       - name: 构建 Debug APK
         working-directory: android
+        env:
+          PANDORA_EMAS_APP_KEY: ${{ secrets.PANDORA_EMAS_APP_KEY }}
+          PANDORA_EMAS_APP_SECRET: ${{ secrets.PANDORA_EMAS_APP_SECRET }}
+          PANDORA_HUAWEI_APP_ID: ${{ secrets.PANDORA_HUAWEI_APP_ID }}
+          PANDORA_OPPO_APP_KEY: ${{ secrets.PANDORA_OPPO_APP_KEY }}
+          PANDORA_OPPO_APP_SECRET: ${{ secrets.PANDORA_OPPO_APP_SECRET }}
+          PANDORA_VIVO_APP_ID: ${{ secrets.PANDORA_VIVO_APP_ID }}
+          PANDORA_VIVO_APP_KEY: ${{ secrets.PANDORA_VIVO_APP_KEY }}
         run: ./gradlew assembleDebug --no-daemon "-PpandoraApiBaseUrl=$API_BASE_URL"
 
       - name: 校验 APK 内的后端地址

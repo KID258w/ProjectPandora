@@ -84,6 +84,7 @@ data class AppUserResponse(
             idNumberMasked = idNumberMasked,
             isActive = isActive,
             accountCreatedDate = accountCreatedDate,
+            userId = id,
         )
     }
 }

@@ -49,6 +49,7 @@ INSTALLED_APPS = [
     "apps.tasks.apps.TasksConfig",
     "apps.content.apps.ContentConfig",
     "apps.attachments.apps.AttachmentsConfig",
+    "apps.push.apps.PushConfig",
     "apps.home.apps.HomeConfig",
 ]
 
@@ -134,6 +135,13 @@ COS_BUCKET = os.getenv("COS_BUCKET", "").strip()
 COS_UPLOAD_URL_TTL_SECONDS = int(os.getenv("COS_UPLOAD_URL_TTL_SECONDS", "900"))
 COS_DOWNLOAD_URL_TTL_SECONDS = int(os.getenv("COS_DOWNLOAD_URL_TTL_SECONDS", "300"))
 BUSINESS_ATTACHMENT_ORPHAN_TTL_HOURS = int(os.getenv("BUSINESS_ATTACHMENT_ORPHAN_TTL_HOURS", "24"))
+# EMAS OpenAPI server credentials are separate from the Android app and vendor-channel keys.
+EMAS_PUSH_ENABLED = os.getenv("EMAS_PUSH_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
+EMAS_PUSH_ACCESS_KEY_ID = os.getenv("EMAS_PUSH_ACCESS_KEY_ID", "").strip()
+EMAS_PUSH_ACCESS_KEY_SECRET = os.getenv("EMAS_PUSH_ACCESS_KEY_SECRET", "").strip()
+EMAS_PUSH_APP_KEY = os.getenv("EMAS_PUSH_APP_KEY", "").strip()
+EMAS_PUSH_REGION_ID = os.getenv("EMAS_PUSH_REGION_ID", "cn-hangzhou").strip()
+EMAS_PUSH_ENDPOINT = os.getenv("EMAS_PUSH_ENDPOINT", "cloudpush.aliyuncs.com").strip()
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 CORS_ALLOWED_ORIGINS = [
