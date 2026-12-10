@@ -1,6 +1,6 @@
 # Project Pandora OpenSpec Change 总览
 
-更新时间：2026-12-03
+更新时间：2026-12-10
 阶段：需求与实现持续迭代
 
 状态：本总览列出的候选 change 的 proposal、spec、design、tasks 仍保存在各自目录；其中部分功能已有代码实现，具体状态以对应任务清单和仓库代码为准。本总览用于导航和记录依赖，不代表所有功能均已实现或验收。
@@ -16,9 +16,9 @@
 | 5 | `daily-logs` | 每人每天一篇日志、草稿/提交、近三天编辑；默认月历与日期详情、年月快捷选择、本人新增按钮；授权用户评论并以主评论分楼，所有回复按时间同级平铺、超过 3 条回复折叠和本人软删除；管理者按组织范围只读查看已提交日志，可搜索人员，不可见草稿 | 任务关联字段、问题与风险字段、附件、日志内容搜索、日志验收、管理员常规查看、工作视图展示日志；评论编辑、删除他人评论、评论通知 | `03-daily-log-module.md` |
 | 6 | `month-week-day-work-views` | 月/周/日只读任务视图；默认当前月；月视图从创建日期到截止日期绘制任务条，并以“他人派发/本人创建”两类普通来源颜色区分；周/日采用紧凑固定日期条、固定全天未完成任务条及完整 24 小时时间轴；七日同屏、无横向滚动且日期/全天/动态列对齐；仅时间轴纵向滚动，动态卡片完整换行，小时行按卡片数量和内容高度扩展且不越界；动态归属责任人视图；支持授权范围内向下查看下属视图 | 日志内容/摘要、视图内任务变更、虚构任务起止/工期、团队多人叠加日历、跨部门专属任务颜色/标记 | `04-month-week-day-work-views.md` |
 | 7 | `home-dashboard-panels` | 首页四面板每卡预览最多 5 条；事件纪与任务看版二级页最多 10 条；任务项进入详情，个人重点支持拖拽排序；任务看版先按他人派发/本人创建排序，再按截止时间、创建时间排序；首页铃铛汇总待审批和已派发新任务的未读通知并显示红点；日志预览最近 5 篇已提交摘要 | 首页承载完整任务操作或日志填写、管理者自动看到下属数据、跨部门任务独立排序类别 | `02-home-four-panels.md` |
-| 8 | `ai-work-assistant` | AI 地图/工作助手入口、任务咨询、日志草稿整理、近期工作总结、多个独立对话、用户选取上下文、同意与服务端模型调用 | 自主 Agent、跨对话长期记忆、自动修改任务/进度/正式日志 | `06-ai-map-and-assistant.md` |
-| 9 | `ai-mbti-assessment` | 轻量 MBTI 自我探索问答、结果展示和重测；不宣称正式标准化或诊断性测评；仅本人可读，仅保留最近一次完成结果 | 诊断、招聘/绩效使用、管理者查看、将结果自动注入其他 AI 对话 | `06-ai-map-and-assistant.md` |
-| 10 | `ai-treehole-support` | 私密、非临床的情绪倾诉与梳理；多对话、当前对话上下文、删除、真人帮助入口 | 读取任务/日志、诊断/治疗、管理者查看、危机干预承诺 | `06-ai-map-and-assistant.md` |
+| 8 | `ai-work-assistant` | **当前 AI 地图一期：** Android App 内的 DeepSeek 式多会话聊天、可编辑自动标题、逐条消息附件、私有 COS 文件、用户同意和服务端模型代理 | MBTI、情绪树洞、任务/日志数据集成、自主 Agent、业务数据写入、语音/联网搜索/模型切换 | `06-ai-map-and-assistant.md` |
+| 9 | `ai-mbti-assessment` | **暂缓提案：** 轻量 MBTI 自我探索问答和最近结果 | 当前一期不实施；恢复时重新评审 | `06-ai-map-and-assistant.md` |
+| 10 | `ai-treehole-support` | **暂缓提案：** 私密、非临床的情绪倾诉与梳理 | 当前一期不实施；恢复时重新评审 | `06-ai-map-and-assistant.md` |
 | 11 | `app-operation-audit` | 独立记录员工 App 成功登录和成功写操作；Web 管理员只读核查允许保留的修改前后值；覆盖任务、日志评论/回复/本人删评等操作 | 失败或只读操作审计、一键恢复、常规业务任务/日志浏览、敏感凭据留存 | `05-web-admin-console.md`、`03-daily-log-module.md` |
 | 12 | `business-file-attachments` | 私有 COS 附件服务；Web 事件纪、App 任务定义和成果提交支持多文件；分配业务归属、详情展示及按权限签发短时下载地址 | 日志、个人每日事项、进展动态附件；公开对象、在线预览/编辑；Web 管理员读取任务附件 | `01-task-creation-and-acceptance.md`、`02-home-four-panels.md`、`05-web-admin-console.md` |
 
@@ -36,17 +36,17 @@ admin-identity-and-organization
 │  ├─ daily-logs
 │  ├─ month-week-day-work-views
 │  └─ home-dashboard-panels  ← 还依赖公司事项与日志
-└─ ai-work-assistant        ← 工作上下文集成还依赖任务与日志
-   └─ ai-treehole-support   ← 复用对话、同意与服务端 AI 基础设施
+└─ ai-work-assistant        ← 当前通用聊天不依赖任务/日志 API
 
-ai-work-assistant 的 AI 地图导航基础 ── ai-mbti-assessment
+ai-mbti-assessment          ← 暂缓，不属于当前 AI 地图一期
+ai-treehole-support         ← 暂缓，不属于当前 AI 地图一期
 
 company-important-items ─┐
                           ├─ business-file-attachments
 task-dispatch-and-acceptance ┘
 ```
 
-建议先完成管理员身份/组织基础，然后并行推进公司事项和任务核心；任务基础稳定后接入跨部门、日志和工作视图；首页聚合依赖事项、任务、日志数据就绪。AI 对话底座可单独评审，但工作上下文要等任务/日志 API；树洞依赖共享 AI 服务边界。MBTI 的轻量问答方向已确认，具体题目与偏好计算仍需先确定。
+建议先完成管理员身份/组织基础，然后并行推进公司事项和任务核心；任务基础稳定后接入跨部门、日志和工作视图；首页聚合依赖事项、任务、日志数据就绪。当前 AI 助手只处理用户在聊天中输入的文字和附件，不依赖任务/日志 API。MBTI 与情绪树洞保留为暂缓提案。
 
 ## 3. 后续如何修改
 
@@ -92,9 +92,8 @@ openspec validate "task-dispatch-and-acceptance" --strict
 
 ## 4. 当前需要继续关注的未决事项
 
-- MBTI 轻量问答的具体题目、题量、偏好计算规则和结果文案。
-- AI 服务商侧对话数据保留/删除规则、调用限制与超时重试策略。
-- 树洞真人帮助渠道在目标地区的可达性与上线核验。
+- DeepSeek 服务商侧对话/文件数据保留与删除规则、调用限制和超时重试策略。
+- AI 对话标题生成参数、消息上下文窗口管理与附件清理策略。
 - 附件功能的生产 COS 环境变量、服务器旧附件迁移结果和 Web/Android 实机联调；业务自然日时区等实现阶段约束仍需在相关 change 中确认。
 
 这些未决项不阻止建立其余已确认的功能边界，但在涉及相关实现之前必须确认，不能在实施任务中自行猜定。
@@ -105,4 +104,5 @@ openspec validate "task-dispatch-and-acceptance" --strict
 - COS Python SDK 已加入后端依赖，`.env.example` 已列出相关配置项。使用本地凭据进行的 PUT、HEAD、GET 连通性验证均通过；测试对象保留在桶中，键为 `pandora-smoke-test/cos-connectivity-20261203T052404Z-8771cd68.txt`。DELETE 未测试。
 - 桶级 CORS 已配置本地 Web 和线上 Web 来源，支持 PUT、GET、HEAD、DELETE；原生 Android 和后端 SDK 不依赖浏览器 CORS。
 - 业务附件代码已实现：后端生成限时上传/下载地址并校验 COS HEAD，Web 管理事件纪附件，Android 展示/下载事件纪附件并在任务创建、编辑和成果提交中上传附件。新 API 契约已加入 Swagger；旧公司事项本地 multipart 路由已退役，旧模型保留作为迁移来源。
+- AI 聊天附件仍属于待实施范围：将复用 COS 客户端和短时上传授权方式，但使用独立的 AI 对话/消息归属记录，不混入已实现的公司事项/任务业务附件关联。
 - OpenSpec 已标记代码实现任务完成；真实浏览器 CORS、Android 真机、权限边界、清理和生产 COS 联调仍需验证。当前本地 SQLite 无旧附件记录且 `backend/media/` 不存在，服务器状态未知；Jenkins 部署文档包含数据库/媒体备份、可重试旧附件迁移和健康检查后清理本地副本的步骤。服务器 `.env` 及定时清理配置仍是正式启用前工作。Issue 按产品负责人此前安排暂不发布。详细记录见 [`COS 对象存储接入指南`](../backend/cos-storage-prerequisites.md)。

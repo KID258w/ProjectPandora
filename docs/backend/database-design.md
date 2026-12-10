@@ -109,8 +109,9 @@ erDiagram
   USER ||--o{ ADMIN_AUDIT_LOG : acts
   USER ||--o{ AI_CONVERSATION : owns
   AI_CONVERSATION ||--o{ AI_MESSAGE : contains
+  AI_CONVERSATION ||--o{ AI_ATTACHMENT : contains
+  AI_MESSAGE o|--o{ AI_ATTACHMENT : attaches
   USER ||--o{ AI_CONSENT_RECORD : consents
-  USER ||--o{ MBTI_RESULT : owns
 ```
 
 图中 `USER` 是业务用户的逻辑实体；管理员是否复用同一 Django 用户表仍待定。若采用独立管理员表，`ADMIN_AUDIT_LOG.actor_id` 应改为指向管理员表，不能混用身份。
@@ -507,13 +508,13 @@ Issue2 已调整用户角色/组织约束，使负责人撤销或停用后的过
 
 #### `ai_conversation` 与 `ai_message`
 
-`ai_conversation` 保存 `id`、`user_id`、`type`（`work`/`treehole`）、`title`、`created_at`、`updated_at`、`deleted_at`（或直接级联物理删除）。`ai_message` 保存 `id`、`conversation_id`、`role`（`user`/`assistant`/`system`）、`content`、`status`、`created_at`。会话按用户隔离；树洞与工作助手不能共享上下文；删除会话后消息不再可查询或提供给后续模型上下文。具体合规留存与软/硬删除需确认。
+`ai_conversation` 保存 `id`、`user_id`、`title`、`title_is_edited`、`created_at`、`updated_at` 和删除状态。首轮对话后自动生成标题；用户修改后设置人工编辑标记，后续自动标题不覆盖它。`ai_message` 保存 `id`、`conversation_id`、`role`（`user`/`assistant`）、`content`、`status`、可选的原用户消息关联（用于重新生成回答）及 `created_at`。对话和消息均按用户所有权校验；每次 DeepSeek 请求只使用当前会话历史。删除会话后立即从用户查询和后续模型上下文中排除，并启动关联附件清理。
 
-工作助手如需保存用户明确选择的参考资料，可增加 `ai_conversation_reference(conversation_id, resource_type, resource_id)`，仅允许引用该用户自己的任务或已提交日志；不要将业务数据全文重复复制到 AI 表。树洞会话禁止引用业务数据。
+#### `ai_attachment`
 
-#### `ai_mbti_result`
+AI 聊天附件使用独立记录，不建立任务、日志等业务对象关联。记录至少包含 `id`、`user_id`、`conversation_id`、可空 `message_id`（完成上传后、发送消息前可暂存）、`original_name`、`mime_type`、`size_bytes`、私有 COS `object_key`、上传状态、可空 DeepSeek `file_id`/过期时间及创建时间。消息发送时服务端校验附件已完成上传且属于当前用户和会话，再绑定到对应用户消息。
 
-保存 `id`、`user_id`（唯一，保证只保留最新结果）、`questionnaire_version`、`answers_json`、`result_code`、`completed_at`。重测更新最新记录。结果仅本人可见，不向上级或管理员提供查询接口。轻量问答题目和计分配置是否需要独立题库表待定；首版可配置在代码/版本化数据中。
+COS 原件是 Pandora 保存的附件副本；DeepSeek 文件 ID 仅用于模型处理，不能替代 COS 原件。后端对 DeepSeek 临时文件引用过期的情况可从 COS 重新上传。删除会话时立即撤销应用内访问，COS 对象和记录进入可重试清理；供应商收到的数据及其删除行为受服务商策略约束。
 
 ## 4. 工作视图动态的存储方式
 
@@ -549,7 +550,8 @@ Issue #29 的后端实现直接查询现有 `tasks_task`、`tasks_taskchangehist
 - 个人重点（旧功能）：`(user_id, sort_order)` 索引、`(user_id, task_id)` 唯一；每日事项：`(owner_id, start_date)`、`(owner_id, end_date)`，按请求日期范围查询闭区间相交记录。
 - 公司事项：`(status, sort_order)`；发布上限 10 由事务/服务层校验，不能只依赖单行约束。
 - Web 管理员操作记录：`(created_at, id)`、`(actor_id, created_at)`、`(module, created_at)`；员工 App 操作记录：`(created_at, id)`、`(actor_id, created_at)`、`(module, created_at)`、`(object_type, object_id, created_at)`。
-- JSON 字段只用于确有动态结构的数据（审计快照、问卷答案），核心业务查询字段应保持关系列。
+- JSON 字段只用于确有动态结构的数据（如审计快照），核心业务查询字段应保持关系列。
+- AI 对话按 `(user_id, updated_at)` 排序，消息按 `(conversation_id, created_at, id)` 读取，附件按 `(user_id, conversation_id, status)` 校验所有权和上传状态。
 - 对 `User`、组织、已引用审计对象采用停用或保护删除；对个人 AI 会话的删除按隐私和留存政策另行设计。
 
 ## 6. 尚待确认
@@ -558,7 +560,7 @@ Issue #29 的后端实现直接查询现有 `tasks_task`、`tasks_taskchangehist
 2. 组织调动后任务/日志授权按当前组织树还是创建时快照；是否需要组织调动历史表。
 3. 月视图历史状态是否只需还原完成态，还是还需还原标题、截止日期等字段历史。
 4. 管理员及员工 App 操作审计快照的保留期限、可记录的敏感业务字段白名单与脱敏细则；AI 对话/授权数据的删除和供应商留存策略。
-5. MBTI 题目、计分、结果保存最小化要求；业务数据在 SQLite 到 MySQL 迁移时的字符集、主键策略和迁移窗口。
+5. AI 对话/附件的站内保留期限、删除策略和供应商侧留存规则；业务数据在 SQLite 到 MySQL 迁移时的字符集、主键策略和迁移窗口。
 
 ## 7. 实施顺序建议
 

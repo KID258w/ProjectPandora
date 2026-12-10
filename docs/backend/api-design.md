@@ -401,15 +401,15 @@ Content-Type: application/json
 |---|---|
 | `GET /api/v1/app/ai/consent/` | 查看当前 AI 数据处理授权状态/版本 |
 | `POST /api/v1/app/ai/consent/` | 用户首次使用前明确同意；记录同意版本和时间 |
-| `GET, POST /api/v1/app/ai/conversations/` | 列出/创建本人独立会话，类型 `work` 或 `treehole` |
-| `GET, DELETE /api/v1/app/ai/conversations/{id}/` | 查看或删除本人会话；删除后不再用于后续上下文 |
-| `GET /api/v1/app/ai/conversations/{id}/messages/` | 查询会话消息 |
-| `POST /api/v1/app/ai/conversations/{id}/messages/` | 发送消息；树洞与工作助手会话隔离 |
-| `GET /api/v1/app/ai/mbti/questions/` | 获取轻量自我探索问题集及版本 |
-| `POST /api/v1/app/ai/mbti/answers/` | 提交作答并计算结果 |
-| `GET /api/v1/app/ai/mbti/result/` | 获取本人最新结果；不向经理或管理员开放 |
+| `GET, POST /api/v1/app/ai/conversations/` | 列出/创建本人通用 AI 对话 |
+| `GET, PATCH, DELETE /api/v1/app/ai/conversations/{id}/` | 查看、修改本人对话标题或删除对话；用户修改的标题不被自动覆盖 |
+| `GET /api/v1/app/ai/conversations/{id}/messages/` | 查询会话消息和附件展示元数据 |
+| `POST /api/v1/app/ai/conversations/{id}/messages/` | 发送文本和附件 ID；流式返回 DeepSeek 回答 |
+| `POST /api/v1/app/ai/conversations/{id}/messages/{message_id}/regenerate/` | 为已有用户消息重新生成回答，不重复创建用户消息 |
+| `POST /api/v1/app/ai/conversations/{id}/attachments/upload-intents/` | 为当前用户/对话附件申请私有 COS 短时上传地址 |
+| `POST /api/v1/app/ai/attachments/{id}/complete/` | 后端核对 COS 对象后确认附件上传完成 |
 
-工作助手只访问用户在请求中明确选择的本人任务/已提交日志，并只能生成建议或草稿，不自动写入任务/日志。树洞不读取业务数据；支持倾听、梳理、建议模式。AI 服务密钥保存在后端，不发送给客户端。模型厂商留存策略仍待确认。
+AI 助手只处理用户在当前对话中输入的消息和附件，不自动访问任务、日志、组织或人员数据。首用数据处理同意、用户隔离、私有 COS 原件保存和服务端 DeepSeek 凭证均由后端负责；MBTI 与情绪树洞接口不属于当前一期。
 
 ## 4. 各 API 请求与响应示例
 
@@ -3164,15 +3164,15 @@ Issue2 不提供 `POST /api/v1/admin/users/{id}/reset-password/`。员工密码�
 ```
 
 
-### 4.8 Android AI 功能
+### 4.8 Android AI 助手
 
 #### GET /api/v1/app/ai/consent/
 
-**请求：** 无 JSON 请求体；如有筛选条件，查询参数见接口 URL。
+**请求：** 无 JSON 请求体。
 
 **响应 JSON**
 
-```json
+~~~json
 {
   "code": 200,
   "message": "success",
@@ -3183,41 +3183,41 @@ Issue2 不提供 `POST /api/v1/admin/users/{id}/reset-password/`。员工密码�
   },
   "requestId": "<uuid>"
 }
-```
+~~~
 
 #### POST /api/v1/app/ai/consent/
 
 **请求 JSON**
 
-```json
+~~~json
 {
   "policy_version": "1.0",
   "consent": true
 }
-```
+~~~
 
 **响应 JSON**
 
-```json
+~~~json
 {
   "code": 200,
   "message": "success",
   "data": {
     "has_consented": true,
     "policy_version": "1.0",
-    "consented_at": "2026-10-11T12:00:00+08:00"
+    "consented_at": "2026-12-10T12:00:00+08:00"
   },
   "requestId": "<uuid>"
 }
-```
+~~~
 
-#### GET /api/v1/app/ai/conversations/?type=work&page=1&page_size=20
+#### GET /api/v1/app/ai/conversations/?page=1&page_size=20
 
-**请求：** 无 JSON 请求体；如有筛选条件，查询参数见接口 URL。
+**请求：** 无 JSON 请求体。
 
 **响应 JSON**
 
-```json
+~~~json
 {
   "code": 200,
   "message": "success",
@@ -3228,89 +3228,165 @@ Issue2 不提供 `POST /api/v1/admin/users/{id}/reset-password/`。员工密码�
     "results": [
       {
         "id": 700,
-        "type": "work",
-        "title": "本周工作总结",
-        "created_at": "2026-10-11T12:00:00+08:00",
-        "updated_at": "2026-10-11T12:10:00+08:00"
+        "title": "COS 附件如何上传",
+        "title_is_edited": false,
+        "last_message_preview": "可以通过后端签发的临时地址上传。",
+        "created_at": "2026-12-10T12:00:00+08:00",
+        "updated_at": "2026-12-10T12:10:00+08:00"
       }
     ]
   },
   "requestId": "<uuid>"
 }
-```
+~~~
 
 #### POST /api/v1/app/ai/conversations/
 
 **请求 JSON**
 
-```json
-{
-  "type": "work",
-  "title": "本周工作总结"
-}
-```
+~~~json
+{}
+~~~
 
 **响应 JSON**
 
-```json
+~~~json
 {
   "code": 200,
   "message": "success",
   "data": {
     "id": 700,
-    "type": "work",
-    "title": "本周工作总结",
-    "created_at": "2026-10-11T12:00:00+08:00"
+    "title": null,
+    "title_is_edited": false,
+    "created_at": "2026-12-10T12:00:00+08:00"
   },
   "requestId": "<uuid>"
 }
-```
+~~~
 
 #### GET /api/v1/app/ai/conversations/700/
 
-**请求：** 无 JSON 请求体；如有筛选条件，查询参数见接口 URL。
+**请求：** 无 JSON 请求体。
 
 **响应 JSON**
 
-```json
+~~~json
 {
   "code": 200,
   "message": "success",
   "data": {
     "id": 700,
-    "type": "work",
-    "title": "本周工作总结",
-    "created_at": "2026-10-11T12:00:00+08:00",
-    "updated_at": "2026-10-11T12:10:00+08:00"
+    "title": "COS 附件如何上传",
+    "title_is_edited": false,
+    "created_at": "2026-12-10T12:00:00+08:00",
+    "updated_at": "2026-12-10T12:10:00+08:00"
   },
   "requestId": "<uuid>"
 }
-```
+~~~
 
-#### DELETE /api/v1/app/ai/conversations/700/
+#### PATCH /api/v1/app/ai/conversations/700/
 
-**请求：** 无 JSON 请求体；如有筛选条件，查询参数见接口 URL。
+**请求 JSON**
+
+~~~json
+{
+  "title": "COS 附件上传方式"
+}
+~~~
 
 **响应 JSON**
 
-```json
+~~~json
 {
   "code": 200,
   "message": "success",
   "data": {
-    "deleted": true
+    "id": 700,
+    "title": "COS 附件上传方式",
+    "title_is_edited": true,
+    "updated_at": "2026-12-10T12:12:00+08:00"
   },
   "requestId": "<uuid>"
 }
-```
+~~~
 
-#### GET /api/v1/app/ai/conversations/700/messages/?page=1&page_size=20
+#### DELETE /api/v1/app/ai/conversations/700/
 
-**请求：** 无 JSON 请求体；如有筛选条件，查询参数见接口 URL。
+删除后会话立即从列表和模型上下文中移除；COS 原件进入可重试的清理流程。
 
 **响应 JSON**
 
-```json
+~~~json
+{
+  "code": 200,
+  "message": "success",
+  "data": {
+    "deleted": true,
+    "attachment_cleanup": "scheduled"
+  },
+  "requestId": "<uuid>"
+}
+~~~
+
+#### POST /api/v1/app/ai/conversations/700/attachments/upload-intents/
+
+**请求 JSON**
+
+~~~json
+{
+  "original_name": "project-plan.pdf",
+  "mime_type": "application/pdf",
+  "size_bytes": 1048576
+}
+~~~
+
+**响应 JSON**
+
+~~~json
+{
+  "code": 200,
+  "message": "success",
+  "data": {
+    "attachment_id": 900,
+    "upload_url": "https://<signed-cos-url>",
+    "headers": {
+      "Content-Type": "application/pdf"
+    },
+    "expires_at": "2026-12-10T12:15:00+08:00"
+  },
+  "requestId": "<uuid>"
+}
+~~~
+
+客户端使用返回的短时地址 PUT 文件到 COS 后，调用完成确认接口。服务端核对对象后才允许消息关联该附件；不向客户端返回 COS 长期密钥或永久 URL。
+
+#### POST /api/v1/app/ai/attachments/900/complete/
+
+**请求：** 无 JSON 请求体。
+
+**响应 JSON**
+
+~~~json
+{
+  "code": 200,
+  "message": "success",
+  "data": {
+    "attachment_id": 900,
+    "status": "ready",
+    "original_name": "project-plan.pdf",
+    "mime_type": "application/pdf",
+    "size_bytes": 1048576
+  },
+  "requestId": "<uuid>"
+}
+~~~
+
+#### GET /api/v1/app/ai/conversations/700/messages/?page=1&page_size=20
+
+**响应 JSON**
+
+~~~json
 {
   "code": 200,
   "message": "success",
@@ -3320,144 +3396,58 @@ Issue2 不提供 `POST /api/v1/admin/users/{id}/reset-password/`。员工密码�
     "previous": null,
     "results": [
       {
-        "id": 701,
-        "role": "assistant",
-        "content": "我可以帮你整理本周的工作重点。",
+        "id": 702,
+        "role": "user",
+        "content": "请总结这个文件。",
         "status": "completed",
-        "created_at": "2026-10-11T12:10:00+08:00"
+        "attachments": [
+          {
+            "id": 900,
+            "original_name": "project-plan.pdf",
+            "mime_type": "application/pdf",
+            "size_bytes": 1048576
+          }
+        ],
+        "created_at": "2026-12-10T12:11:00+08:00"
       }
     ]
   },
   "requestId": "<uuid>"
 }
-```
+~~~
 
 #### POST /api/v1/app/ai/conversations/700/messages/
 
 **请求 JSON**
 
-```json
+~~~json
 {
-  "content": "请根据我选择的日志总结本周工作。",
-  "references": [
-    {
-      "type": "log",
-      "id": 301
-    }
-  ]
+  "content": "请总结这个文件。",
+  "attachment_ids": [900]
 }
-```
+~~~
 
-**响应 JSON**
+消息至少包含非空文本或一个附件。附件必须已完成上传，且属于当前用户和当前对话。此端点返回 Content-Type: text/event-stream，用于逐步显示模型回答：
 
-```json
-{
-  "code": 200,
-  "message": "success",
-  "data": {
-    "user_message": {
-      "id": 702,
-      "role": "user",
-      "content": "请根据我选择的日志总结本周工作。",
-      "created_at": "2026-10-11T12:11:00+08:00"
-    },
-    "assistant_message": {
-      "id": 703,
-      "role": "assistant",
-      "content": "本周主要完成了接口梳理，并计划补充测试用例。",
-      "status": "completed",
-      "created_at": "2026-10-11T12:11:02+08:00"
-    }
-  },
-  "requestId": "<uuid>"
-}
-```
+~~~text
+event: message_started
+data: {"user_message_id":702,"assistant_message_id":703,"requestId":"<uuid>"}
 
-#### GET /api/v1/app/ai/mbti/questions/
+event: assistant_delta
+data: {"delta":"文件主要说明了……","requestId":"<uuid>"}
 
-**请求：** 无 JSON 请求体；如有筛选条件，查询参数见接口 URL。
+event: message_completed
+data: {"assistant_message_id":703,"status":"completed","conversation":{"id":700,"title":"项目计划摘要","title_is_edited":false},"requestId":"<uuid>"}
 
-**响应 JSON**
+event: error
+data: {"code":502,"message":"AI 服务暂时不可用","requestId":"<uuid>"}
+~~~
 
-```json
-{
-  "code": 200,
-  "message": "success",
-  "data": {
-    "questionnaire_version": "v1",
-    "questions": [
-      {
-        "id": "q1",
-        "text": "做决定时，我更倾向于……",
-        "options": [
-          {
-            "id": "a",
-            "text": "先看事实"
-          },
-          {
-            "id": "b",
-            "text": "先看可能性"
-          }
-        ]
-      }
-    ]
-  },
-  "requestId": "<uuid>"
-}
-```
+发生超时或服务错误时发送 event: error，并将 AI 消息标记为失败；客户端断开/停止时，后端尽可能取消上游请求并记录停止状态。生成期间不会把失败结果伪装为完整回答。
 
-#### POST /api/v1/app/ai/mbti/answers/
+#### POST /api/v1/app/ai/conversations/700/messages/702/regenerate/
 
-**请求 JSON**
-
-```json
-{
-  "questionnaire_version": "v1",
-  "answers": [
-    {
-      "question_id": "q1",
-      "option_id": "a"
-    }
-  ]
-}
-```
-
-**响应 JSON**
-
-```json
-{
-  "code": 200,
-  "message": "success",
-  "data": {
-    "result_code": "ISTJ",
-    "summary": "偏好有计划地处理具体事务。",
-    "completed_at": "2026-10-11T12:20:00+08:00"
-  },
-  "requestId": "<uuid>"
-}
-```
-
-#### GET /api/v1/app/ai/mbti/result/
-
-**请求：** 无 JSON 请求体；如有筛选条件，查询参数见接口 URL。
-
-**响应 JSON**
-
-```json
-{
-  "code": 200,
-  "message": "success",
-  "data": {
-    "result_code": "ISTJ",
-    "summary": "偏好有计划地处理具体事务。",
-    "questionnaire_version": "v1",
-    "completed_at": "2026-10-11T12:20:00+08:00"
-  },
-  "requestId": "<uuid>"
-}
-```
-
-
+该请求为已有用户消息重新生成 AI 回答，不再次创建用户消息。响应采用与发送消息相同的 text/event-stream 事件格式；旧回答保留为历史记录并与新回答区分。
 ### 4.9 错误响应示例
 
 所有业务接口的失败响应也使用相同外层结构；字段校验信息放在 `data` 中：
@@ -3511,7 +3501,7 @@ Issue2 不提供 `POST /api/v1/admin/users/{id}/reset-password/`。员工密码�
 }
 ```
 
-以上业务接口示例统一采用 `code/message/data/requestId` 外壳。成功时 `code` 为 `200`、`message` 为 `success`；分页接口的 `count/next/previous/results` 位于 `data` 内。失败时 `code` 与 HTTP 状态码一致，例如 `400`、`401`、`403`、`404`、`409`，`data` 内放错误详情。`requestId` 为每次请求生成的追踪标识，应同时写入后端日志。
+以上业务接口示例统一采用 `code/message/data/requestId` 外壳。成功时 `code` 为 `200`、`message` 为 `success`；分页接口的 `count/next/previous/results` 位于 `data` 内。失败时 `code` 与 HTTP 状态码一致，例如 `400`、`401`、`403`、`404`、`409`，`data` 内放错误详情。`requestId` 为每次请求生成的追踪标识，应同时写入后端日志。AI 流式消息接口例外：HTTP 响应为 `text/event-stream`，事件数据携带消息状态和 `requestId`，错误事件不得改写为成功响应。
 
 `/api/schema/` 返回 OpenAPI 文档本身，`/api/docs/` 和 `/api/redoc/` 返回 HTML，因此它们不套业务响应外壳。头像二进制上传使用 `multipart/form-data`；业务附件通过 JSON 申请授权，由客户端直接 PUT 文件内容到 COS。
 
@@ -3540,11 +3530,15 @@ Web 管理员与 App 业务用户分别使用各自的认证空间申请上传�
 
 每个业务附件组最多 10 个文件、每个文件最多 10 MiB，类型白名单为 PDF、PNG、JPEG、TXT、DOC、DOCX、XLS、XLSX。前端提示不能替代后端校验。旧版 `MEDIA_ROOT` 文件的线上迁移和 COS 环境变量配置见[对象存储接入指南](cos-storage-prerequisites.md)。
 
+### 5.2 AI 聊天附件（规划）
+
+AI 聊天附件使用第 3.6 节所列 AI 专用上传路由和独立归属记录，不复用公司事项/任务的业务附件关联。原件保存在私有 COS；后端确认上传者、对话归属、文件类型、大小和数量后，才允许将文件交给 DeepSeek Files API。首版每条消息最多 5 个文件、每个文件最多 20 MB，支持常见图片、PDF、Word、Excel、PowerPoint 和 TXT。DeepSeek 文件引用失效时，后端可以从 COS 原件重新上传。删除对话立即撤销 Pandora 访问并安排删除 COS 对象；供应商侧保留规则需上线前核实。
+
 ## 6. 联调前待定项
 
 1. 管理员与业务用户采用独立 Django 用户模型还是同一认证表的类型隔离；JWT 的受众和密钥策略。
 2. 组织调整后，历史日志/任务查看权限按当前组织关系还是创建时组织快照计算。
-3. AI 厂商数据留存、MBTI 题目和计分方案。
+3. DeepSeek 服务商侧对话/文件数据留存与删除规则、调用限制和超时重试策略。
 4. 精确分页上限、字段长度、错误码清单、访问频率限制和刷新令牌有效期。
 
 ## 7. 与 Swagger 的关系
