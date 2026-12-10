@@ -1,14 +1,17 @@
 import shutil
 import tempfile
+from unittest.mock import patch
 
-from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
 from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import AccessToken
 
 from apps.accounts.models import AdminAuditLog, Department, Team, User
+from apps.attachments.models import BusinessAttachment
 
 from .models import CompanyImportantItem, CompanyItemAttachment
+
+COS_PATCH = "apps.attachments.services.get_cos_client"
 
 
 @override_settings(PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"])
@@ -50,6 +53,24 @@ class CompanyItemApiTests(APITestCase):
 
     def publish(self, item_id, expected=200, **extra):
         return self.client.post(f"/api/v1/admin/company-items/{item_id}/publish/", extra, format="json")
+
+    def upload_attachment(self, name="值班表.pdf", data=b"%PDF-1.4 test",
+                          mime="application/pdf", purpose="company_item"):
+        """按当前契约完成一次附件上传：申请短时地址 → COS 完成确认 → 返回附件 ID。"""
+        with patch(COS_PATCH) as factory:
+            client = factory.return_value
+            client.get_presigned_url.return_value = "https://cos.example.com/put"
+            intent = self.client.post("/api/v1/admin/attachments/upload-intents/", {
+                "purpose": purpose, "original_name": name, "mime_type": mime, "size_bytes": len(data),
+            }, format="json")
+            self.assertEqual(intent.status_code, 201, intent.content)
+            attachment_id = intent.data["data"]["attachment_id"]
+            client.head_object.return_value = {
+                "Content-Length": str(len(data)), "Content-Type": mime,
+            }
+            done = self.client.post(f"/api/v1/admin/attachments/{attachment_id}/complete/")
+            self.assertEqual(done.status_code, 200, done.content)
+        return attachment_id
 
     def published_item(self, title="已发布事项", sort_order=None):
         item = CompanyImportantItem.objects.create(
@@ -109,15 +130,15 @@ class CompanyItemApiTests(APITestCase):
         self.publish(item_a)
         self.client.post(f"/api/v1/admin/company-items/{item_a}/offline/", {"reason": "过期"}, format="json")
         self.client.put("/api/v1/admin/company-items/order/", {"item_ids": [item_b, item_a]}, format="json")
-        upload = SimpleUploadedFile("a.pdf", b"%PDF", content_type="application/pdf")
-        attachment_id = self.client.post(
-            f"/api/v1/admin/company-items/{item_a}/attachments/", {"file": upload}, format="multipart",
-        ).data["data"]["id"]
-        self.client.delete(f"/api/v1/admin/company-items/{item_a}/attachments/{attachment_id}/")
+        attachment_id = self.upload_attachment(name="a.pdf", data=b"%PDF")
+        self.client.patch(
+            f"/api/v1/admin/company-items/{item_a}/", {"attachment_ids": [attachment_id]}, format="json",
+        )
 
         logs = AdminAuditLog.objects.filter(module=AdminAuditLog.Module.COMPANY_ITEMS)
+        # 附件上传/关联/移除统一记为事项 update；不再有独立的 upload_attachment/delete_attachment 动作。
         self.assertEqual(set(logs.values_list("action", flat=True)), {
-            "create", "update", "publish", "offline", "reorder", "upload_attachment", "delete_attachment",
+            "create", "update", "publish", "offline", "reorder",
         })
         self.assertTrue(all(row.actor_id == self.admin.pk for row in logs))
 
@@ -246,57 +267,76 @@ class CompanyItemApiTests(APITestCase):
         detail = self.client.get(f"/api/v1/app/company-items/{first.pk}/").data["data"]
         self.assertEqual(detail["body"], "正文")
         self.assertNotIn("status", detail)
-        self.assertNotIn("attachments", detail)
+        # 旧版本地附件（CompanyItemAttachment）不再对外暴露，只返回 COS 附件关联。
+        self.assertEqual(detail["attachments"], [])
 
     # ---- 附件 ----
 
-    def test_attachment_upload_and_delete(self):
+    def test_attachment_upload_link_and_remove(self):
         item_id = self.create_item().data["data"]["id"]
-        upload = SimpleUploadedFile("值班表.pdf", b"%PDF-1.4 test", content_type="application/pdf")
-        response = self.client.post(
-            f"/api/v1/admin/company-items/{item_id}/attachments/", {"file": upload}, format="multipart",
+        attachment_id = self.upload_attachment()
+
+        linked = self.client.patch(
+            f"/api/v1/admin/company-items/{item_id}/", {"attachment_ids": [attachment_id]}, format="json",
         )
-        self.assertEqual(response.status_code, 201, response.data)
-        attachment_id = response.data["data"]["id"]
-        self.assertEqual(response.data["data"]["original_name"], "值班表.pdf")
-        self.assertTrue(response.data["data"]["url"].startswith("/media/company-items/"))
-
+        self.assertEqual(linked.status_code, 200, linked.content)
         detail = self.client.get(f"/api/v1/admin/company-items/{item_id}/").data["data"]
-        self.assertEqual(len(detail["attachments"]), 1)
+        self.assertEqual([row["id"] for row in detail["attachments"]], [attachment_id])
+        self.assertEqual(detail["attachments"][0]["original_name"], "值班表.pdf")
+        self.assertEqual(
+            BusinessAttachment.objects.get(pk=attachment_id).status, BusinessAttachment.Status.LINKED,
+        )
 
-        deleted = self.client.delete(f"/api/v1/admin/company-items/{item_id}/attachments/{attachment_id}/")
-        self.assertEqual(deleted.status_code, 200, deleted.data)
-        self.assertTrue(deleted.data["data"]["deleted"])
-        self.assertFalse(CompanyItemAttachment.objects.filter(pk=attachment_id).exists())
-        self.assertEqual(self.client.delete(
-            f"/api/v1/admin/company-items/{item_id}/attachments/{attachment_id}/",
-        ).status_code, 404)
+        with patch(COS_PATCH) as factory:
+            factory.return_value.get_presigned_url.return_value = "https://cos.example.com/get"
+            download = self.client.get(f"/api/v1/admin/attachments/{attachment_id}/download-url/")
+        self.assertEqual(download.status_code, 200, download.content)
+        self.assertEqual(download.data["data"]["url"], "https://cos.example.com/get")
 
-    def test_attachment_rejects_oversized_and_wrong_type(self):
-        item_id = self.create_item().data["data"]["id"]
-        payload = SimpleUploadedFile("install.exe", b"MZ", content_type="application/x-msdownload")
-        self.assertEqual(self.client.post(
-            f"/api/v1/admin/company-items/{item_id}/attachments/", {"file": payload}, format="multipart",
-        ).status_code, 400)
+        # 从事项移除后，附件立即不可见并进入 COS 清理队列（删除失败可重试）。
+        removed = self.client.patch(
+            f"/api/v1/admin/company-items/{item_id}/", {"attachment_ids": []}, format="json",
+        )
+        self.assertEqual(removed.status_code, 200, removed.content)
+        self.assertEqual(
+            self.client.get(f"/api/v1/admin/company-items/{item_id}/").data["data"]["attachments"], [],
+        )
+        attachment = BusinessAttachment.objects.get(pk=attachment_id)
+        self.assertEqual(attachment.status, BusinessAttachment.Status.DELETE_PENDING)
 
-        with override_settings(COMPANY_ITEM_ATTACHMENT_MAX_BYTES=4):
-            big = SimpleUploadedFile("a.pdf", b"12345", content_type="application/pdf")
-            self.assertEqual(self.client.post(
-                f"/api/v1/admin/company-items/{item_id}/attachments/", {"file": big}, format="multipart",
-            ).status_code, 400)
+    def test_attachment_intent_rejects_oversized_and_wrong_type(self):
+        url = "/api/v1/admin/attachments/upload-intents/"
+        self.assertEqual(self.client.post(url, {
+            "purpose": "company_item", "original_name": "install.exe",
+            "mime_type": "application/x-msdownload", "size_bytes": 2,
+        }, format="json").status_code, 400)
 
-        self.assertEqual(self.client.post(
-            f"/api/v1/admin/company-items/{item_id}/attachments/", {}, format="multipart",
-        ).status_code, 400)
+        with override_settings(BUSINESS_ATTACHMENT_MAX_BYTES=4):
+            self.assertEqual(self.client.post(url, {
+                "purpose": "company_item", "original_name": "a.pdf",
+                "mime_type": "application/pdf", "size_bytes": 5,
+            }, format="json").status_code, 400)
 
-    def test_attachment_of_other_item_cannot_be_deleted(self):
+        self.assertEqual(self.client.post(url, {}, format="json").status_code, 400)
+        self.assertFalse(BusinessAttachment.objects.exists())
+
+    def test_linked_attachment_cannot_move_to_another_item(self):
         item_a = self.create_item(title="A").data["data"]["id"]
         item_b = self.create_item(title="B").data["data"]["id"]
-        upload = SimpleUploadedFile("a.pdf", b"%PDF", content_type="application/pdf")
-        attachment_id = self.client.post(
-            f"/api/v1/admin/company-items/{item_a}/attachments/", {"file": upload}, format="multipart",
-        ).data["data"]["id"]
-        self.assertEqual(self.client.delete(
-            f"/api/v1/admin/company-items/{item_b}/attachments/{attachment_id}/",
-        ).status_code, 404)
-        self.assertTrue(CompanyItemAttachment.objects.filter(pk=attachment_id).exists())
+        attachment_id = self.upload_attachment(name="a.pdf", data=b"%PDF")
+
+        self.client.patch(f"/api/v1/admin/company-items/{item_a}/", {"attachment_ids": [attachment_id]}, format="json")
+        moved = self.client.patch(
+            f"/api/v1/admin/company-items/{item_b}/", {"attachment_ids": [attachment_id]}, format="json",
+        )
+        self.assertEqual(moved.status_code, 400, moved.content)
+
+        # 原关联不变，其它事项看不到该附件
+        self.assertEqual(
+            [row["id"] for row in self.client.get(f"/api/v1/admin/company-items/{item_a}/").data["data"]["attachments"]],
+            [attachment_id],
+        )
+        self.assertEqual(
+            self.client.get(f"/api/v1/admin/company-items/{item_b}/").data["data"]["attachments"], [],
+        )
+        self.assertTrue(BusinessAttachment.objects.filter(pk=attachment_id).exists())

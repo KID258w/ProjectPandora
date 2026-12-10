@@ -403,8 +403,8 @@ class MidtermTaskLifecycleTests(MidtermTaskFixtures):
         User.objects.filter(pk=self.leader.pk).update(display_name="新组长名")
         Tag.objects.filter(pk=self.tag.pk).update(name="新标签名")
         changes = self.results(self.leader, self.route(task, "history/"))[-1]["changes"]
-        self.assertEqual(changes["assignee_id"]["before"], {"id": self.worker.pk, "display_name": "研发员工"})
-        self.assertEqual(changes["assignee_id"]["after"], {"id": self.leader.pk, "display_name": "研发组长"})
+        self.assertEqual(changes["assignee_ids"]["before"], [{"id": self.worker.pk, "display_name": "研发员工"}])
+        self.assertEqual(changes["assignee_ids"]["after"], [{"id": self.leader.pk, "display_name": "研发组长"}])
         self.assertEqual(changes["tag_ids"]["after"], [{"id": self.tag.pk, "name": "测试标签"}])
 
     def test_history_resolves_legacy_ids(self):

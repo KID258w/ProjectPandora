@@ -311,29 +311,33 @@ class LogsMidtermTests(APITestCase):
     def test_comment_data_marks_author_and_includes_role_and_team(self):
         log = self.log()
         comment = DailyLogComment.objects.create(author=self.author, daily_log=log, content="本人")
-        data = log_comment_data(comment, log)
+        data = log_comment_data(comment, log, self.author.pk)
         self.assertEqual(data["author"], {
             "id": self.author.pk, "display_name": "日志作者", "business_role": User.Role.EMPLOYEE,
             "department_name": "研发", "team_name": "服务端",
         })
         self.assertTrue(data["is_log_author"])
+        # 删除权限按查看人而不是作者判断
+        self.assertTrue(data["can_delete"])
+        self.assertFalse(log_comment_data(comment, log, self.peer.pk)["can_delete"])
         self.assertEqual((data["content"], data["created_at"]), ("本人", comment.created_at))
 
     def test_comment_data_falls_back_without_org_or_display_name(self):
         log = self.log()
         comment = DailyLogComment.objects.create(author=self.founder, daily_log=log, content="已阅")
-        data = log_comment_data(comment, log)
+        data = log_comment_data(comment, log, self.author.pk)
         self.assertEqual(data["author"], {
             "id": self.founder.pk, "display_name": "founder", "business_role": User.Role.FOUNDER,
             "department_name": None, "team_name": None,
         })
         self.assertFalse(data["is_log_author"])
+        self.assertFalse(data["can_delete"])
 
     def test_comment_data_does_not_classify_same_display_name_as_author(self):
         self.peer.display_name = self.author.display_name
         log = self.log()
         comment = DailyLogComment.objects.create(author=self.peer, daily_log=log, content="同名")
-        data = log_comment_data(comment, log)
+        data = log_comment_data(comment, log, self.author.pk)
         self.assertEqual(data["author"]["display_name"], self.author.display_name)
         self.assertNotEqual(data["author"]["id"], self.author.pk)
         self.assertFalse(data["is_log_author"])
