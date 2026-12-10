@@ -554,8 +554,8 @@ AI 助手使用独立命名空间的四张表，不复用业务附件关联，�
 | `intent_expires_at` | 可空时间 | 上传地址有效期 |
 | `orphan_expires_at` | 可空时间 | 未关联附件的保留截止时间 |
 | `uploaded_at` | 可空时间 | 完成确认时间 |
-| `deepseek_file_id` | 字符串(120) | 服务商 Files API 临时引用 |
-| `deepseek_file_expires_at` | 可空时间 | 引用过期时间；过期后从 COS 原件重新上传 |
+| `deepseek_file_id` | 字符串(120) | 服务商 Files API 临时引用（`file-api-…`），对话中以 file 内容块使用 |
+| `deepseek_file_expires_at` | 可空时间 | 服务商 `expires_at`；到期或请求被拒时从 COS 原件重新上传 |
 | `delete_attempts`, `last_delete_error` | 整数 / 字符串 | COS 删除重试计数与最后一次错误 |
 
 按 `(status, orphan_expires_at)`、`(uploader_id, status)`、`(message_id, created_at)` 建索引。COS 原件是 Pandora 保存的副本；DeepSeek 文件 ID 只是可过期的临时引用，不能替代原件。

@@ -128,7 +128,7 @@ AI 地图 / AI 助手
 
 后端（Issue #65 PR 1，`backend/apps/ai`）已按本需求实现，具体参数见 `docs/backend/ai-assistant.md`：
 单条消息 8000 字符、每条消息最多 5 个附件、单文件 20 MB、上下文 40 条 / 24000 字符、
-未关联附件保留 24 小时、DeepSeek 文件引用 48 小时后从 COS 重新上传、清理命令 `cleanup_ai_attachments`。
+未关联附件保留 24 小时、DeepSeek 文件有效期 48 小时（到期或引用被拒后从 COS 重新上传）、清理命令 `cleanup_ai_attachments`。
 
 上线前仍需确认：
 

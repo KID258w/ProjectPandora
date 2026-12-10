@@ -3,14 +3,15 @@
 模型服务与 COS 全部 mock，测试不产生任何外部调用。
 """
 from datetime import timedelta
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from django.test import TransactionTestCase, override_settings
+from django.test import SimpleTestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient, APITestCase
 
 from apps.accounts.models import Department, User
 from apps.ai.models import AIAttachment, AIConsentRecord, AIConversation, AIMessage
+from apps.ai.services import deepseek
 from apps.ai.services import attachments as attachment_service
 
 CONSENT_URL = "/api/v1/app/ai/consent/"
@@ -376,7 +377,7 @@ class StreamingAnswerTests(AITestBase):
             actor=self.actor, conversation=conversation, content="你好", attachment_ids=[],
         )
 
-        def stream(_messages):
+        def stream(_messages, **kwargs):
             yield "第一段"
             yield "第二段"
 
@@ -426,16 +427,16 @@ class AttachmentDrivenContextTests(AITestBase):
         self.consent()
         self.conv = self.conversation()
 
-    def test_message_attaches_ready_files_and_passes_text_to_model(self):
+    def test_message_attaches_ready_files_as_file_blocks(self):
         attachment = self.ready_attachment(self.conv)
         captured = {}
 
-        def stream(messages):
+        def stream(messages, **kwargs):
             captured["messages"] = messages
+            captured["kwargs"] = kwargs
             yield "收到"
 
         with patch("apps.ai.services.deepseek.stream_chat", stream), \
-                patch("apps.ai.services.deepseek.fetch_file_text", return_value="PDF 正文"), \
                 patch("apps.ai.services.deepseek.complete_chat", return_value="标题"):
             attachment.deepseek_file_id = "file-1"
             attachment.deepseek_file_expires_at = timezone.now() + timedelta(hours=1)
@@ -443,12 +444,31 @@ class AttachmentDrivenContextTests(AITestBase):
             self.events(messages_url(self.conv.pk), {"content": "总结", "attachment_ids": [attachment.pk]})
 
         user_turn = captured["messages"][-1]
-        self.assertIn("总结", user_turn["content"])
-        self.assertIn("plan.pdf", user_turn["content"])
-        self.assertIn("PDF 正文", user_turn["content"])
+        self.assertEqual(user_turn["role"], "user")
+        self.assertEqual(user_turn["content"][0], {"type": "text", "text": "总结"})
+        self.assertEqual(user_turn["content"][1], {"type": "file", "file_id": "file-1"})
+        # 引用文件块时必须使用支持文件的模型
+        self.assertEqual(captured["kwargs"]["model"], "deepseek-flash")
         attachment.refresh_from_db()
         self.assertEqual(attachment.status, AIAttachment.Status.LINKED)
         self.assertEqual(attachment.message.role, AIMessage.Role.USER)
+
+    def test_attachment_only_message_has_no_text_block(self):
+        attachment = self.ready_attachment(self.conv)
+        attachment.deepseek_file_id = "file-2"
+        attachment.deepseek_file_expires_at = timezone.now() + timedelta(hours=1)
+        attachment.save(update_fields=["deepseek_file_id", "deepseek_file_expires_at"])
+        captured = {}
+
+        def stream(messages, **kwargs):
+            captured["messages"] = messages
+            yield "收到"
+
+        with patch("apps.ai.services.deepseek.stream_chat", stream), \
+                patch("apps.ai.services.deepseek.complete_chat", return_value="标题"):
+            self.events(messages_url(self.conv.pk), {"content": "", "attachment_ids": [attachment.pk]})
+
+        self.assertEqual(captured["messages"][-1]["content"], [{"type": "file", "file_id": "file-2"}])
 
     def test_expired_provider_file_is_reuploaded_from_cos(self):
         attachment = self.ready_attachment(self.conv)
@@ -458,12 +478,14 @@ class AttachmentDrivenContextTests(AITestBase):
 
         from apps.ai.services import context as context_service
 
+        expires_at = int((timezone.now() + timedelta(hours=2)).timestamp())
         with patch("apps.ai.services.attachments.download_object_bytes", return_value=b"%PDF-1.4"), \
-                patch("apps.ai.services.deepseek.upload_file", return_value="file-new"), \
-                patch("apps.ai.services.deepseek.fetch_file_text", return_value="新解析文本"):
-            text = context_service.ensure_attachment_text(attachment)
+                patch("apps.ai.services.deepseek.upload_file", return_value={
+                    "id": "file-new", "expires_at": expires_at, "purpose": "text_recognition",
+                }):
+            file_id = context_service.ensure_attachment_file(attachment)
 
-        self.assertEqual(text, "新解析文本")
+        self.assertEqual(file_id, "file-new")
         attachment.refresh_from_db()
         self.assertEqual(attachment.deepseek_file_id, "file-new")
         self.assertGreater(attachment.deepseek_file_expires_at, timezone.now())
@@ -474,7 +496,7 @@ class AttachmentDrivenContextTests(AITestBase):
         self.user_message(self.conv, "本对话内容")
         captured = {}
 
-        def stream(messages):
+        def stream(messages, **kwargs):
             captured["messages"] = messages
             yield "ok"
 
@@ -558,7 +580,6 @@ class AutocommitFlowTests(TransactionTestCase):
 
     def test_send_with_attachment_commits_outside_outer_transaction(self):
         with patch("apps.ai.services.deepseek.stream_chat", return_value=iter(["好"])), \
-                patch("apps.ai.services.deepseek.fetch_file_text", return_value="文本"), \
                 patch("apps.ai.services.deepseek.complete_chat", return_value="标题"):
             response = self.client.post(
                 messages_url(self.conversation.pk),
@@ -572,3 +593,71 @@ class AutocommitFlowTests(TransactionTestCase):
         self.attachment.refresh_from_db()
         self.assertEqual(self.attachment.status, AIAttachment.Status.LINKED)
         self.assertEqual(AIMessage.objects.filter(role=AIMessage.Role.USER).count(), 1)
+
+
+@override_settings(**AI_TEST_SETTINGS)
+class DeepSeekGatewayContractTests(SimpleTestCase):
+    """锁定与 DeepSeek 官方 Files / Chat API 的调用契约（不产生外部请求）。"""
+
+    def _response(self, *, status=200, json_data=None, lines=None):
+        response = MagicMock()
+        response.status_code = status
+        response.json.return_value = json_data or {}
+        response.text = str(json_data or "")
+        response.iter_lines.return_value = [line.encode("utf-8") for line in (lines or [])]
+        return response
+
+    @override_settings(DEEPSEEK_FILE_TTL_SECONDS=172800, DEEPSEEK_DOCUMENT_PURPOSE="text_recognition")
+    def test_document_upload_uses_recognition_purpose_and_expiry(self):
+        response = self._response(json_data={"id": "file-api-1", "expires_at": 1700003600})
+        with patch("apps.ai.services.deepseek.requests.post", return_value=response) as post:
+            uploaded = deepseek.upload_file(
+                filename="plan.pdf", content=b"%PDF-1.4", mime_type="application/pdf",
+            )
+
+        self.assertEqual(uploaded["id"], "file-api-1")
+        self.assertEqual(uploaded["expires_at"], 1700003600)
+        _, kwargs = post.call_args
+        self.assertEqual(kwargs["data"]["purpose"], "text_recognition")
+        self.assertEqual(kwargs["data"]["expires_after[anchor]"], "created_at")
+        self.assertEqual(kwargs["data"]["expires_after[seconds]"], "172800")
+        self.assertIn("file", kwargs["files"])
+
+    def test_image_upload_uses_user_data_purpose(self):
+        response = self._response(json_data={"id": "file-api-2"})
+        with patch("apps.ai.services.deepseek.requests.post", return_value=response) as post:
+            deepseek.upload_file(filename="shot.png", content=b"png", mime_type="image/png")
+        _, kwargs = post.call_args
+        self.assertEqual(kwargs["data"]["purpose"], "user_data")
+
+    @override_settings(DEEPSEEK_FILE_TTL_SECONDS=99999999)
+    def test_file_ttl_is_clamped_to_provider_limit(self):
+        response = self._response(json_data={"id": "file-api-3"})
+        with patch("apps.ai.services.deepseek.requests.post", return_value=response) as post:
+            deepseek.upload_file(filename="plan.pdf", content=b"x", mime_type="application/pdf")
+        _, kwargs = post.call_args
+        self.assertEqual(kwargs["data"]["expires_after[seconds]"], "2592000")
+
+    def test_stream_parses_sse_deltas(self):
+        lines = [
+            'data: {"choices":[{"delta":{"content":"你"}}]}',
+            'data: {"choices":[{"delta":{"content":"好"}}]}',
+            "data: [DONE]",
+        ]
+        response = self._response(lines=lines)
+        with patch("apps.ai.services.deepseek.requests.post", return_value=response):
+            pieces = list(deepseek.stream_chat([{"role": "user", "content": "hi"}], model="deepseek-flash"))
+        self.assertEqual(pieces, ["你", "好"])
+
+    def test_file_rejection_maps_to_retryable_error(self):
+        response = self._response(
+            status=400, json_data={"error": {"message": "file not found or expired"}},
+        )
+        with patch("apps.ai.services.deepseek.requests.post", return_value=response):
+            with self.assertRaises(deepseek.DeepSeekFileRejected):
+                list(deepseek.stream_chat([{"role": "user", "content": []}]))
+
+    def test_missing_api_key_raises_not_configured(self):
+        with override_settings(DEEPSEEK_API_KEY=""):
+            with self.assertRaises(deepseek.DeepSeekNotConfigured):
+                list(deepseek.stream_chat([{"role": "user", "content": "hi"}]))

@@ -27,8 +27,8 @@ class DeepSeekNotConfigured(APIException):
     default_code = "ai_service_not_configured"
 
 
-class DeepSeekFileExpired(Exception):
-    """服务商侧文件引用已过期或不存在，需要从 COS 原件重新上传。"""
+class DeepSeekFileRejected(DeepSeekUnavailable):
+    """服务商拒绝对话中的文件引用（通常是引用过期或被删除），可从 COS 原件重新上传后重试。"""
 
 
 def is_configured():
@@ -69,15 +69,45 @@ def _error_detail(response):
     return str(payload)[:300]
 
 
+# 官方 Files API 的 purpose 取值：user_data / text_recognition / rich_layout_recognition。
+# 文档类（PDF、Word、PowerPoint）必须用后两者，否则返回 400。
+_DOCUMENT_MIME_TYPES = {
+    "application/pdf",
+    "application/msword",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.ms-powerpoint",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+}
+
+
+def upload_purpose(mime_type):
+    if (mime_type or "").lower() in _DOCUMENT_MIME_TYPES:
+        return settings.DEEPSEEK_DOCUMENT_PURPOSE
+    # 图片、纯文本、表格（XLS/XLSX）与电子书使用 user_data。
+    return "user_data"
+
+
 def upload_file(*, filename, content, mime_type="application/octet-stream"):
-    """把文件上传到 DeepSeek Files API，返回服务商文件 ID。"""
+    """上传文件到 DeepSeek Files API，返回服务商文件 ID 与到期时间。
+
+    必须显式设置 expires_after：官方规定不传即永久保留，与我们的隐私承诺不符。
+    multipart 中 purpose 必须排在 file 之前（requests 会先编码 data 再编码 files）。
+    """
     _ensure_configured()
+    purpose = upload_purpose(mime_type)
+    # 官方允许 3600–2592000 秒；越界会直接 400，这里再兜一次。
+    ttl = min(2592000, max(3600, int(settings.DEEPSEEK_FILE_TTL_SECONDS)))
+    data = {
+        "purpose": purpose,
+        "expires_after[anchor]": "created_at",
+        "expires_after[seconds]": str(ttl),
+    }
     try:
         response = requests.post(
             _url("/files"),
             headers=_headers(),
+            data=data,
             files={"file": (filename, content, mime_type)},
-            data={"purpose": "file-extract"},
             timeout=_timeout(),
         )
     except requests.RequestException as exc:
@@ -90,22 +120,8 @@ def upload_file(*, filename, content, mime_type="application/octet-stream"):
         file_id = payload["id"]
     except (ValueError, KeyError, TypeError) as exc:
         raise DeepSeekUnavailable("AI 文件处理返回异常。") from exc
-    return str(file_id)
-
-
-def fetch_file_text(file_id):
-    """读取服务商解析后的文件文本；引用过期时抛出 DeepSeekFileExpired。"""
-    _ensure_configured()
-    try:
-        response = requests.get(_url(f"/files/{file_id}/content"), headers=_headers(), timeout=_timeout())
-    except requests.RequestException as exc:
-        raise DeepSeekUnavailable() from exc
-    if response.status_code in (400, 404, 410):
-        raise DeepSeekFileExpired(file_id)
-    if response.status_code >= 400:
-        logger.warning("DeepSeek file content failed: %s %s", response.status_code, _error_detail(response))
-        raise DeepSeekUnavailable(f"AI 文件内容读取失败：{_error_detail(response)}")
-    return response.text or ""
+    expires_at = payload.get("expires_at")
+    return {"id": str(file_id), "expires_at": expires_at, "purpose": purpose}
 
 
 def delete_file(file_id):
@@ -120,10 +136,13 @@ def delete_file(file_id):
     return response.status_code < 400
 
 
-def stream_chat(messages, *, max_tokens=None, temperature=None):
-    """流式调用 /chat/completions，逐段产出回答文本。"""
+def stream_chat(messages, *, model=None, max_tokens=None, temperature=None):
+    """流式调用 /chat/completions，逐段产出回答文本。
+
+    引用 Files API 文件块时必须使用支持文件的模型（deepseek-flash）。
+    """
     _ensure_configured()
-    payload = {"model": settings.DEEPSEEK_CHAT_MODEL, "messages": messages, "stream": True}
+    payload = {"model": model or settings.DEEPSEEK_CHAT_MODEL, "messages": messages, "stream": True}
     if max_tokens is not None:
         payload["max_tokens"] = max_tokens
     if temperature is not None:
@@ -139,8 +158,11 @@ def stream_chat(messages, *, max_tokens=None, temperature=None):
     except requests.RequestException as exc:
         raise DeepSeekUnavailable() from exc
     if response.status_code >= 400:
-        logger.warning("DeepSeek chat failed: %s %s", response.status_code, _error_detail(response))
-        raise DeepSeekUnavailable(_error_detail(response) if response.status_code >= 500 else None)
+        detail = _error_detail(response)
+        logger.warning("DeepSeek chat failed: %s %s", response.status_code, detail)
+        if response.status_code in (400, 404, 409, 422) and "file" in str(detail).lower():
+            raise DeepSeekFileRejected(detail or None)
+        raise DeepSeekUnavailable(detail if response.status_code >= 500 else None)
     try:
         for raw_line in response.iter_lines(decode_unicode=False):
             if not raw_line:

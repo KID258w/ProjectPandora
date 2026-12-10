@@ -151,11 +151,17 @@ DEEPSEEK_API_BASE_URL = os.getenv("DEEPSEEK_API_BASE_URL", "https://api.deepseek
 DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY", "").strip()
 DEEPSEEK_CHAT_MODEL = os.getenv("DEEPSEEK_CHAT_MODEL", "deepseek-chat").strip()
 DEEPSEEK_TITLE_MODEL = os.getenv("DEEPSEEK_TITLE_MODEL", DEEPSEEK_CHAT_MODEL).strip()
+# 引用 Files API 的文件块时必须使用支持文件的模型（官方文档：deepseek-flash）。
+DEEPSEEK_FILE_MODEL = os.getenv("DEEPSEEK_FILE_MODEL", "deepseek-flash").strip()
+# 文档类附件（PDF/Word/PowerPoint）的上传 purpose：text_recognition 只解析文字，
+# rich_layout_recognition 连图一起交给模型。禁止对文档使用 user_data（官方会返回 400）。
+DEEPSEEK_DOCUMENT_PURPOSE = os.getenv("DEEPSEEK_DOCUMENT_PURPOSE", "text_recognition").strip()
 DEEPSEEK_TIMEOUT_SECONDS = int(os.getenv("DEEPSEEK_TIMEOUT_SECONDS", "120"))
 DEEPSEEK_CONNECT_TIMEOUT_SECONDS = int(os.getenv("DEEPSEEK_CONNECT_TIMEOUT_SECONDS", "10"))
 DEEPSEEK_MAX_RETRIES = int(os.getenv("DEEPSEEK_MAX_RETRIES", "1"))
 # DeepSeek 文件接口的引用会过期（服务商侧约 48 小时），过期后从 COS 原件重新上传。
-DEEPSEEK_FILE_TTL_SECONDS = int(os.getenv("DEEPSEEK_FILE_TTL_SECONDS", str(48 * 3600)))
+# 官方 expires_after[seconds] 允许 3600–2592000（1 小时–30 天）；不传则永久保留，故必须显式传。
+DEEPSEEK_FILE_TTL_SECONDS = min(2592000, max(3600, int(os.getenv("DEEPSEEK_FILE_TTL_SECONDS", str(48 * 3600)))))
 
 # AI 对话与附件限制（服务端为准，客户端校验只是提前提示）。
 AI_CONSENT_POLICY_VERSION = os.getenv("AI_CONSENT_POLICY_VERSION", "1.0").strip()
@@ -181,7 +187,6 @@ AI_ATTACHMENT_ORPHAN_TTL_HOURS = int(os.getenv("AI_ATTACHMENT_ORPHAN_TTL_HOURS",
 AI_CONTEXT_MAX_MESSAGES = int(os.getenv("AI_CONTEXT_MAX_MESSAGES", "40"))
 AI_CONTEXT_MAX_CHARS = int(os.getenv("AI_CONTEXT_MAX_CHARS", "24000"))
 AI_TITLE_MAX_CHARS = int(os.getenv("AI_TITLE_MAX_CHARS", "30"))
-AI_ATTACHMENT_TEXT_MAX_CHARS = int(os.getenv("AI_ATTACHMENT_TEXT_MAX_CHARS", "12000"))
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 CORS_ALLOWED_ORIGINS = [

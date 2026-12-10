@@ -122,33 +122,46 @@ def stream_answer(*, conversation, user_message, assistant_message, request_id, 
 
     pieces = []
     last_flush = time.monotonic()
+    selected = list(user_message.attachments.order_by("created_at", "id"))
+    attempt = 0
     try:
-        selected = list(user_message.attachments.order_by("created_at", "id"))
-        messages = context_service.build_chat_messages(
-            conversation=conversation,
-            user_message=user_message,
-            attachments=selected,
+        while True:
             # 重新生成时不把该消息的旧回答再喂回模型。
-            excluded_reply_to=user_message if regenerate else None,
-        )
-        for piece in deepseek.stream_chat(messages):
-            pieces.append(piece)
-            yield sse_event("assistant_delta", {
-                "delta": piece,
-                "assistant_message_id": assistant_message.pk,
-                "requestId": request_id,
-            })
-            now = time.monotonic()
-            if now - last_flush >= FLUSH_INTERVAL_SECONDS:
-                _save_partial(assistant_message, "".join(pieces))
-                last_flush = now
+            messages, needs_file_model = context_service.build_chat_messages(
+                conversation=conversation,
+                user_message=user_message,
+                attachments=selected,
+                excluded_reply_to=user_message if regenerate else None,
+            )
+            model = settings.DEEPSEEK_FILE_MODEL if needs_file_model else None
+            try:
+                for piece in deepseek.stream_chat(messages, model=model):
+                    pieces.append(piece)
+                    yield sse_event("assistant_delta", {
+                        "delta": piece,
+                        "assistant_message_id": assistant_message.pk,
+                        "requestId": request_id,
+                    })
+                    now = time.monotonic()
+                    if now - last_flush >= FLUSH_INTERVAL_SECONDS:
+                        _save_partial(assistant_message, "".join(pieces))
+                        last_flush = now
+            except deepseek.DeepSeekFileRejected:
+                # 服务商文件引用过期/被删除：从 COS 原件重新上传后重试一次。
+                if attempt >= 1 or not selected:
+                    raise
+                attempt += 1
+                logger.info("Retrying AI answer after re-uploading attachments (message %s)", assistant_message.pk)
+                for attachment in selected:
+                    context_service.invalidate_attachment_file(attachment)
+                continue
+            break
     except GeneratorExit:
         # 客户端主动停止或断开：保留已生成内容并标记为已停止。
-        content = "".join(pieces)
         _finish(
             assistant_message,
             status=AIMessage.Status.STOPPED,
-            content=content,
+            content="".join(pieces),
             error_message="用户已停止生成。",
         )
         raise

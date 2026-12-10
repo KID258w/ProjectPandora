@@ -25,6 +25,10 @@ DEEPSEEK_API_BASE_URL=https://api.deepseek.com
 DEEPSEEK_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
 DEEPSEEK_CHAT_MODEL=deepseek-chat
 DEEPSEEK_TITLE_MODEL=deepseek-chat
+# 引用 Files API 文件块必须使用支持文件的模型
+DEEPSEEK_FILE_MODEL=deepseek-flash
+# 文档类（PDF/Word/PPT）上传 purpose：text_recognition 或 rich_layout_recognition
+DEEPSEEK_DOCUMENT_PURPOSE=text_recognition
 DEEPSEEK_TIMEOUT_SECONDS=120
 DEEPSEEK_CONNECT_TIMEOUT_SECONDS=10
 DEEPSEEK_MAX_RETRIES=1
@@ -39,12 +43,23 @@ AI_ATTACHMENT_ORPHAN_TTL_HOURS=24
 AI_CONTEXT_MAX_MESSAGES=40
 AI_CONTEXT_MAX_CHARS=24000
 AI_TITLE_MAX_CHARS=30
-AI_ATTACHMENT_TEXT_MAX_CHARS=12000
 ```
 
 私有 COS 复用既有 `COS_SECRET_ID` / `COS_SECRET_KEY` / `COS_REGION` / `COS_BUCKET`，无需为 AI 另开凭据。桶必须保持**私有读**，客户端仅通过后端签发的短时 PUT/GET 访问。若要让 Android 直接 PUT，需确认桶 CORS 允许生产域名与 `Content-Type`（原生网络请求不受浏览器 CORS 限制）。
 
 缺 `DEEPSEEK_API_KEY` 时不会崩溃：`GET /api/v1/app/ai/consent/` 与对话接口照常工作，发送消息会返回可重试的 `503`/错误事件（`ai_service_not_configured`）。
+
+### 2.1 与 DeepSeek 官方接口的对应关系（按 2026 版文档核实）
+
+| 环节 | 实现 |
+|---|---|
+| 上传 | `POST /files`（multipart）：`purpose` + `expires_after[anchor]=created_at` + `expires_after[seconds]`，`purpose` 必须排在 `file` 之前（requests 先编码 data 再编码 files） |
+| purpose | 图片 / TXT / XLS(X) → `user_data`；PDF / Word / PowerPoint → `text_recognition`（图文混排可改 `rich_layout_recognition`）。对文档用 `user_data` 会被官方 400 拒绝 |
+| 有效期 | 官方允许 3600–2592000 秒，**不传即永久保留**；本项目强制传 48 小时并做上下界夹取 |
+| 对话引用 | 消息 content 使用内容块 `{"type":"text",...}` + `{"type":"file","file_id":"file-api-…"}`，并把模型切换为 `DEEPSEEK_FILE_MODEL`（`deepseek-flash`） |
+| 解析结果 | 服务商在上传时就完成解析，**没有**“下载解析文本”的接口，因此后端不缓存解析内容，只保存 `file_id` 与 `expires_at` |
+| 过期/失效 | `expires_at` 到期前主动重传；请求被拒（400/404 且错误信息含 file）时清空引用、从 COS 重传并自动重试一次 |
+| 删除 | 删除对话或附件清理时调用 `DELETE /files/{file_id}`（尽力而为，失败只记日志） |
 
 ## 3. 部署与重启（生产）
 
@@ -99,7 +114,8 @@ PYTHONPATH=/opt/pandora:/opt/pandora/app/backend DJANGO_SETTINGS_MODULE=prod_set
 > - 只有你自己能看到你的对话和附件；系统管理员、部门经理和其他同事都没有查看入口。
 > - 原件保存在公司私有云存储；删除对话后，附件会进入清理流程。
 > - AI 助手**不会**读取或修改 Pandora 中的任务、日志、组织架构和员工资料。
-> - DeepSeek 侧的数据保留与删除由服务商策略决定，Pandora 无法承诺删除服务商已接收的数据。
+> - 我们上传给 DeepSeek 的文件会显式设置 48 小时有效期，到期由服务商自动删除；删除对话时我们也会主动调用删除接口。
+> - 但对话请求本身的内容，DeepSeek 开放平台协议并未明确承诺“不用于训练”或“多久删除”，Pandora 无法控制服务商侧的留存与处理。
 > - 请勿上传与工作无关的敏感个人信息。
 >
 > 点击「同意并继续」表示你已阅读并同意上述说明。
@@ -117,8 +133,15 @@ PYTHONPATH=/opt/pandora:/opt/pandora/app/backend DJANGO_SETTINGS_MODULE=prod_set
 
 接口与事件的完整契约见 [api-design.md §4.8](api-design.md)，Swagger 见 `https://pandora.xinphotoshare.click/api/docs/`（`AI 助手` 分组）。
 
-## 8. 上线前待确认
+## 8. 服务商侧保留策略核实结果（2026-12 查阅官方文档）
 
-1. DeepSeek 套餐额度、限流与超时/重试参数是否合适。
-2. 服务商侧文件与请求的保留期限，需据实更新第 6 节文案。
-3. 上下文预算（`AI_CONTEXT_MAX_MESSAGES` / `AI_CONTEXT_MAX_CHARS`）在真实长对话下的表现。
+| 项 | 结论 | 依据 |
+|---|---|---|
+| 上传文件有效期 | 由调用方通过 `expires_after` 指定，范围 1 小时–30 天；**不传即永久保留** | [Files API](https://api-docs.deepseek.com/zh-cn/guides/files_api/) |
+| 本项目策略 | 强制 48 小时，并在需要时从 COS 原件重新上传；删除对话时尽力调用 `DELETE /files/{id}` | 代码 `apps/ai/services/deepseek.py` |
+| 对话请求内容（prompt/回答） | 开放平台协议未给出明确保留期限，也未承诺不用于训练；属**未披露** | [开放平台服务协议](https://cdn.deepseek.com/policies/zh-CN/deepseek-open-platform-terms-of-service.html)、[开放平台隐私政策](https://cdn.deepseek.com/policies/zh-CN/deepseek-open-platform-privacy-policy.html) |
+| 解析结果/原文下载 | 官方明确“上传的原始文件和解析结果都不支持下载” | Files API 指南 |
+
+结论：文件侧可控（显式有效期 + 主动删除），请求内容侧不可控，必须在数据处理说明中如实告知（第 6 节文案已写入）。若公司要求更严格，可考虑改用私有化/境内合规模型，这属于产品决策。
+
+仍需业务确认：DeepSeek 套餐额度与限流；真实长对话下 `AI_CONTEXT_MAX_MESSAGES` / `AI_CONTEXT_MAX_CHARS` 的表现。

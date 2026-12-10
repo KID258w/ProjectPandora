@@ -3546,7 +3546,7 @@ AI 聊天附件使用第 3.6 节所列 AI 专用上传路由和独立归属记�
 
 - 客户端只拿到短时 PUT 地址与 `Content-Type`，不会获得 COS 密钥或永久 URL；完成确认由后端用 COS `HEAD` 核对对象存在、字节数与 MIME 后才置为 `ready`。
 - `pending`/`ready` 状态的附件超过 `AI_ATTACHMENT_ORPHAN_TTL_HOURS`（默认 24 小时）未关联时进入清理队列；删除失败的对象的行保留并累计 `delete_attempts`，可用 `python manage.py cleanup_ai_attachments` 重试。
-- 附件解析文本由服务端在组装上下文时获取并注入对应用户消息，DeepSeek 文件引用过期会自动从 COS 重新上传，不影响历史消息展示。
+- 附件在 DeepSeek Files API 上传时即完成解析，对话请求用 `{"type":"file","file_id":…}` 内容块引用；引用失效时后端从 COS 原件重新上传并自动重试一次，不影响历史消息展示。
 - 服务端部署与 DeepSeek 配置见[AI 助手后端说明](ai-assistant.md)。
 
 ## 6. 联调前待定项
