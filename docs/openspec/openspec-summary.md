@@ -21,6 +21,7 @@
 | 10 | `ai-treehole-support` | **暂缓提案：** 私密、非临床的情绪倾诉与梳理 | 当前一期不实施；恢复时重新评审 | `06-ai-map-and-assistant.md` |
 | 11 | `app-operation-audit` | 独立记录员工 App 成功登录和成功写操作；Web 管理员只读核查允许保留的修改前后值；覆盖任务、日志评论/回复/本人删评等操作 | 失败或只读操作审计、一键恢复、常规业务任务/日志浏览、敏感凭据留存 | `05-web-admin-console.md`、`03-daily-log-module.md` |
 | 12 | `business-file-attachments` | 私有 COS 附件服务；Web 事件纪、App 任务定义和成果提交支持多文件；分配业务归属、详情展示及按权限签发短时下载地址 | 日志、个人每日事项、进展动态附件；公开对象、在线预览/编辑；Web 管理员读取任务附件 | `01-task-creation-and-acceptance.md`、`02-home-four-panels.md`、`05-web-admin-console.md` |
+| 13 | `web-employee-contract-management` | Web 管理员按员工维护合同档案、续签历史、有效期状态、14 天红点及私有 COS 文件预览/下载 | Android 合同功能、电子签署、薪资和完整人事管理；提前解除登记规则待确认 | `05-web-admin-console.md`、`10-employee-contract-management.md` |
 
 所有 change 的逐条场景、设计决策和可执行清单以各自目录内的 `proposal.md`、`specs/<capability>/spec.md`、`design.md`、`tasks.md` 为准。本总览用于导航，不取代它们。
 
@@ -31,6 +32,7 @@
 ```text
 admin-identity-and-organization
 ├─ company-important-items
+├─ web-employee-contract-management  ← also uses the shared private COS attachment service
 ├─ task-dispatch-and-acceptance
 │  ├─ cross-department-coordination
 │  ├─ daily-logs
@@ -44,6 +46,7 @@ ai-treehole-support         ← 暂缓，不属于当前 AI 地图一期
 company-important-items ─┐
                           ├─ business-file-attachments
 task-dispatch-and-acceptance ┘
+web-employee-contract-management ────┘
 ```
 
 建议先完成管理员身份/组织基础，然后并行推进公司事项和任务核心；任务基础稳定后接入跨部门、日志和工作视图；首页聚合依赖事项、任务、日志数据就绪。当前 AI 助手只处理用户在聊天中输入的文字和附件，不依赖任务/日志 API。MBTI 与情绪树洞保留为暂缓提案。

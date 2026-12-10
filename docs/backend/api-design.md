@@ -127,7 +127,7 @@ COS 前置状态（2026-12-04）：桶、子账号策略、本地凭据、Python
 
 ## 2. Web 管理端 API
 
-Web 管理端管理账号、组织、公司重要事项和审计记录；不提供常规任务、员工日志或 AI 数据接口。员工 App 操作记录接口是审计例外，只允许管理员读取操作元数据及限定的历史变更快照，不提供常规任务/日志列表或详情接口。以下为建议接口，`{id}` 表示资源 ID。
+Web 管理端管理账号、组织、员工合同档案、公司重要事项和审计记录；不提供常规任务、员工日志或 AI 数据接口。员工 App 操作记录接口是审计例外，只允许管理员读取操作元数据及限定的历史变更快照，不提供常规任务/日志列表或详情接口。以下为建议接口，`{id}` 表示资源 ID。
 
 | 功能 | 方法与路径 | 用途 / 主要权限 |
 |---|---|---|
@@ -217,6 +217,26 @@ Issue #1 的账号创建对齐已实现：`POST /api/v1/admin/users/` 使用 `us
 返回列表摘要字段，并额外返回 `before_data` 与 `after_data` 中允许展示的变更字段值。任务、日志及其进度/验收/评论等用于人工找回的业务内容可在详情中显示；密码、完整身份证号、令牌和头像二进制永不返回。标签关联的 `tag_ids` 快照使用 `[{"id": 标签ID, "name": "操作时标签名称"}]`；任务负责人集合的 `assignee_ids` 快照使用 `[{"id": 员工ID, "display_name": "操作时姓名"}]`。名称均在操作时固化；旧记录若只有数字 ID，服务端读取时尽可能依据保留的标签或员工记录补出名称。创建操作的 `before_data` 为空。该接口不提供一键恢复，管理员需按正常业务流程人工处理。
 
 列表与详情响应均设置 `Cache-Control: no-store`。未登录返回 `401`，非管理员返回 `403`，记录不存在返回 `404`。审计读取不改变记录状态，也不产生新的员工 App 操作记录。
+
+### 2.3 员工劳动合同档案（规划，尚未实现）
+
+以下接口是需求 10 的后端设计草案，不代表当前 API 已存在；路径与字段在对应 GitHub Issue 和 OpenSpec change 评审后定稿。仅有效 Web 管理员令牌可以调用，员工合同不得通过 Android API 读取或修改。
+
+| 功能 | 方法与路径 | 用途 / 主要权限 |
+|---|---|---|
+| 员工列表合同提醒 | `GET /api/v1/admin/users/`（扩展响应） | 每名员工返回 `contract_summary.expiring_soon`，供员工行显示 14 天红点；三种合同状态在抽屉档案响应中返回 |
+| 员工合同档案 | `GET /api/v1/admin/users/{user_id}/contracts/` | 返回该员工的当前合同、待生效续签、历史记录及文件元数据；不返回 COS 地址 |
+| 登记合同或续签 | `POST /api/v1/admin/users/{user_id}/contracts/` | 建立新合同记录并关联已完成上传的主文件、补充文件 |
+| 编辑合同记录 | `PATCH /api/v1/admin/users/{user_id}/contracts/{contract_id}/` | 修改日期和文件关联；员工归属只读；不提供合同记录删除接口 |
+| 合同文件上传授权 | `POST /api/v1/admin/attachments/upload-intents/`、`POST /api/v1/admin/attachments/{attachment_id}/complete/` | 复用现有私有 COS 上传流程，新增 `purpose=employee_contract`；完成上传后才可关联合同 |
+| 合同文件预览地址 | `GET /api/v1/admin/users/{user_id}/contracts/{contract_id}/files/{file_id}/preview-url/` | 重新校验管理员及合同文件关联；仅 PDF、PNG、JPEG 返回短时内联预览地址 |
+| 合同文件下载地址 | `GET /api/v1/admin/users/{user_id}/contracts/{contract_id}/files/{file_id}/download-url/` | 重新校验管理员及合同文件关联，返回短时附件下载地址 |
+
+登记请求包含 `signed_date`、`start_date`、`end_date`、`main_attachment_id` 和 `supplement_attachment_ids`。编辑请求仅提交需变更字段；若提交 `supplement_attachment_ids`，它表示保存后的完整补充文件集合。接口校验员工为业务账号、日期有效、上传文件已完成且用途为 `employee_contract`，总文件数不超过 10（含主合同），单文件不超过 10 MiB，并沿用现有扩展名白名单。超限或文件状态/归属不符时拒绝保存。
+
+员工合同摘要按 `Asia/Shanghai` 当前自然日和合同开始/结束日期计算，不持久化当前状态或到期红点。结束日当天仍有效；当前合同结束后，续签合同在其开始日期到达时成为当前合同。若下一份续签已经登记，旧合同的 `expiring_soon` 为 `false`。合同文件列表只返回 ID、文件名、类型、大小和用途等元数据；预览及下载单独按次签发地址。
+
+创建、续签和编辑与 `AdminAuditLog` 写入应在同一事务中完成，`module` 增加 `employee_contracts`；审计保存操作者、员工、操作类型和合同元数据变更，不保存文件内容、COS 密钥或签名 URL。替换或移除文件时先完成变更校验和关联更新，再撤销旧关联并删除旧 COS 对象；删除失败沿用附件删除重试机制。合同记录不硬删除，续签产生的新记录不会覆盖旧合同。
 
 ## 3. Android 业务端 API
 

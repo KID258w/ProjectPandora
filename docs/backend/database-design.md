@@ -14,6 +14,10 @@ COS 基础设施前置已完成。新的业务附件表由 `attachments/0001_ini
 
 `content_company_item` 保存标题、摘要、正文、`draft/published/offline` 状态、手动顺序、发布人与发布/下线时间及最近一次下线原因（重新发布时清空），索引 `(status, sort_order)`；发布上限 10 条由服务层在事务内校验（SQLite 下靠单写入者，MySQL 下对已发布行加锁）。旧表 `content_company_item_attachment` 保留为迁移来源，原管理端本地 multipart 路由已退役；Web 事项附件改由统一 COS 附件元数据和 `attachments_companyitemattachmentlink` 关联。任务定义和每次成果提交分别通过独立关联表保存附件，不把文件二进制放入数据库。详情接口只返回文件元数据，签名下载地址按次授权生成。`home_personal_focus_task` 保存用户自选的任务顺序，`(user_id, task_id)` 与 `(user_id, sort_order)` 唯一；`home_personal_focus_state` 以一对一保存首次预填时间。首页其余三个面板直接读取 `content_company_item`、`tasks_task` 与 `logs_daily_log`，不另建摘要表；`AdminAuditLog.module` 扩展 `company_items` 记录事项创建、编辑、发布、下线、排序与附件操作。管理端事项接口写审计，App 端全部只读。
 
+## 需求 10 / 员工劳动合同档案（规划，尚未实现）
+
+合同元数据保存在关系数据库，文件仍使用现有私有 COS。合同记录与员工账号分离；续签建立新合同记录，旧合同记录和文件保留。当前合同状态和 14 天到期红点由有效日期及后续续签记录即时计算，不在数据库保存可变的 `is_current` 或状态字段。文件替换时，新文件校验并关联成功后，移除旧文件关联并删除旧 COS 对象；失败时保留原文件。完整页面和业务规则见 [`docs/requirements/10-employee-contract-management.md`](../requirements/10-employee-contract-management.md)。
+
 ## Issue #8 已落地数据模型：个人每日事项
 
 `home_personaldailyitem` 由 `home/0002_homepersonaldailyitem` 创建，是员工本人创建的个人备忘录，独立于 `tasks_task`、`logs_daily_log`、标签关系表和操作审计表。每条记录保存标题、包含首尾日期的起止范围、选填说明和从标签系统十色调色板中选择的颜色。数据库约束保证结束日不早于开始日且颜色属于预设色板；按 `(owner_id, start_date)` 和 `(owner_id, end_date)` 建索引。创建、编辑、拖动和删除均不生成 App 或 Web 审计记录。首页通过该表按当前用户和业务时区的今天日期读取最多五条摘要；个人月历按可见日期范围读取所有相交事项。
@@ -42,7 +46,7 @@ Issue #15（Issue2）已落地：部门/团队 `is_active` 启停（停用前校
 
 > 维护说明：由项目统筹与后端同学共同维护，作为数据库设计的持续文档。本文描述逻辑模型，字段、类型、索引及历史策略可随实现和需求协商调整。  
 > 当前后端使用 SQLite 开发；下表按 Django ORM 可实现、未来可迁移 MySQL 的关系模型设计。  
-> 依据：`docs/requirements/01` 至 `09`。数据库设计与最新确认的需求保持一致。
+> 依据：`docs/requirements/01` 至 `10`。数据库设计与最新确认的需求保持一致；尚未实现的模型会单独标记。
 
 ## 功能 11（Issue #48）数据模型：多位平等负责人
 
@@ -106,6 +110,9 @@ erDiagram
   USER ||--o| PERSONAL_FOCUS_STATE : initializes
   USER ||--o{ PERSONAL_DAILY_ITEM : owns
   COMPANY_ITEM ||--o{ COMPANY_ITEM_ATTACHMENT : includes
+  USER ||--o{ EMPLOYEE_CONTRACT : employee
+  EMPLOYEE_CONTRACT ||--|{ EMPLOYEE_CONTRACT_FILE : contains
+  BUSINESS_ATTACHMENT ||--o| EMPLOYEE_CONTRACT_FILE : linked_as
   USER ||--o{ ADMIN_AUDIT_LOG : acts
   USER ||--o{ AI_CONVERSATION : owns
   AI_CONVERSATION ||--o{ AI_MESSAGE : contains
@@ -466,14 +473,14 @@ Issue2 已调整用户角色/组织约束，使负责人撤销或停用后的过
 |---|---|---|
 | `id` | 主键 | 审计记录 ID |
 | `actor_id` | 管理员外键 | 执行管理操作的账号 |
-| `module` | 字符串/枚举 | `users`、`organization`、`company_items` 等 |
+| `module` | 字符串/枚举 | 已有 `users`、`organization`、`company_items` 等；员工合同计划新增 `employee_contracts` |
 | `action` | 字符串 | 创建、修改、停用、发布等 |
 | `object_type`, `object_id` | 字符串 | 被操作对象类型和 ID |
 | `result` | 枚举 | `success` / `failure` |
 | `before_data`, `after_data` | JSON，可空 | 变更前后摘要；敏感字段必须脱敏 |
 | `created_at` | 时间 | 操作时间 |
 
-只记录 Web 管理端组织/账号/事项等操作；Issue5 公司重要事项管理操作也写入该表，`module` 扩展支持 `company_items`。不在此表中保存密码、令牌、AI 私密对话正文或完整日志正文。员工在 App 的任务、日志等操作使用下方独立的 `app_operation_audit_log`。按时间/管理员/模块索引；不与员工 App 操作记录混用。
+记录 Web 管理端组织/账号/事项等操作；Issue5 公司重要事项管理操作也写入该表，`module` 扩展支持 `company_items`。员工合同功能计划扩展 `employee_contracts` 模块。不在此表中保存密码、令牌、AI 私密对话正文或完整日志正文。员工在 App 的任务、日志等操作使用下方独立的 `app_operation_audit_log`。按时间/管理员/模块索引；不与员工 App 操作记录混用。
 
 #### `app_operation_audit_log`（Issue #30 已实现，迁移 `accounts.0013_appoperationauditlog`）
 
@@ -515,6 +522,41 @@ Issue2 已调整用户角色/组织约束，使负责人撤销或停用后的过
 AI 聊天附件使用独立记录，不建立任务、日志等业务对象关联。记录至少包含 `id`、`user_id`、`conversation_id`、可空 `message_id`（完成上传后、发送消息前可暂存）、`original_name`、`mime_type`、`size_bytes`、私有 COS `object_key`、上传状态、可空 DeepSeek `file_id`/过期时间及创建时间。消息发送时服务端校验附件已完成上传且属于当前用户和会话，再绑定到对应用户消息。
 
 COS 原件是 Pandora 保存的附件副本；DeepSeek 文件 ID 仅用于模型处理，不能替代 COS 原件。后端对 DeepSeek 临时文件引用过期的情况可从 COS 重新上传。删除会话时立即撤销应用内访问，COS 对象和记录进入可重试清理；供应商收到的数据及其删除行为受服务商策略约束。
+
+### 3.7 员工劳动合同档案（需求 10，规划）
+
+本节是逻辑数据模型草案，尚未建表或迁移。劳动合同属于员工账号的独立档案；合同文件继续使用 `attachments_businessattachment` 的私有 COS 对象和元数据，再通过单独的合同文件关联表授权读取。不能把合同误当成事件纪、任务或成果提交的附件，也不能复用这些业务对象的可见性规则。
+
+#### `accounts_employeecontract`
+
+| 字段 | 类型 / 约束 | 说明 |
+|---|---|---|
+| `id` | 主键 | 合同记录 ID |
+| `employee_id` | `accounts_user` 外键，PROTECT | 所属业务员工；后端校验账号类型为 `business` |
+| `signed_date` | 日期，必填 | 线下签订日期 |
+| `start_date` | 日期，必填 | 合同生效日期 |
+| `end_date` | 日期，必填 | 合同约定结束日期；需满足 `start_date <= end_date` |
+| `created_by_id`, `updated_by_id` | 管理员外键 | 创建和最近修改合同档案的管理员 |
+| `created_at`, `updated_at` | 时间 | 档案创建及最近修改时间 |
+
+合同记录不存储 `status`、`is_current` 或到期红点。读取时以 `Asia/Shanghai` 当前日期和有效日期判断当前、待生效及失效记录；员工列表中的 `contract_summary.expiring_soon` 同样由服务端实时计算。合同没有硬删除接口；续签新建记录，旧记录保留为历史。
+
+#### `attachments_employeecontractattachmentlink`
+
+| 字段 | 类型 / 约束 | 说明 |
+|---|---|---|
+| `id` | 主键 | 文件关联 ID |
+| `contract_id` | `accounts_employeecontract` 外键，PROTECT | 所属合同档案 |
+| `attachment_id` | `attachments_businessattachment` 外键，唯一 | 私有 COS 文件元数据对象；用途必须为 `employee_contract` 且状态为 `ready` 或 `linked` |
+| `role` | 枚举 | `main`（主合同）或 `supplement`（补充材料） |
+| `sort_order` | 非负整数 | 抽屉内的文件显示顺序 |
+| `created_at` | 时间 | 文件关联时间 |
+
+每份合同必须且只能关联一个 `main` 文件；补充文件可选，合同总文件数最多 10 个。数据库通过唯一约束避免同一附件被重复关联或用于多条合同；主文件数量和总数由事务服务层校验。文件用途枚举 `purpose` 计划新增 `employee_contract`，上传由 Web 管理员发起，不开放 App 端合同上传或读取。
+
+替换或移除文件时，先验证变更并在事务中切换文件关联；切换成功后删除旧对象。删除失败时将旧对象标记为 `delete_pending` 并由现有附件清理/重试机制处理；新文件上传或校验失败时保留当前关联。合同文件内容不进入数据库。
+
+`AdminAuditLog.module` 计划新增 `employee_contracts`，记录合同登记、续签和编辑的管理员、员工、操作类型及日期/文件元数据变更；不保存文件内容、COS 密钥或短时签名地址。合同表建议按 `(employee_id, start_date)` 和 `(employee_id, end_date)` 建索引，便于读取员工合同时间线和计算当前状态。
 
 ## 4. 工作视图动态的存储方式
 
@@ -561,7 +603,8 @@ Issue #29 的后端实现直接查询现有 `tasks_task`、`tasks_taskchangehist
 3. 月视图历史状态是否只需还原完成态，还是还需还原标题、截止日期等字段历史。
 4. 管理员及员工 App 操作审计快照的保留期限、可记录的敏感业务字段白名单与脱敏细则；AI 对话/授权数据的删除和供应商留存策略。
 5. AI 对话/附件的站内保留期限、删除策略和供应商侧留存规则；业务数据在 SQLite 到 MySQL 迁移时的字符集、主键策略和迁移窗口。
+6. 员工劳动合同提前解除后的登记方式和状态规则；当前按需归档、续签和到期提示设计，详见需求 10。
 
 ## 7. 实施顺序建议
 
-先冻结 `User` 与组织归属模型，再建立任务、审批、进展、提交、变更历史和通知记录；日志模块完成后，首页面板复用任务、日志和公司事项的权威数据。需求 09 的每日事项使用独立用户归属表，不复用旧个人重点关系，也不写审计；旧个人重点数据及接口在兼容期保留，清理前另行评估。AI、附件和完整历史月视图可按各自需求确认结果后再补。
+先冻结 `User` 与组织归属模型，再建立任务、审批、进展、提交、变更历史和通知记录；日志模块完成后，首页面板复用任务、日志和公司事项的权威数据。需求 09 的每日事项使用独立用户归属表，不复用旧个人重点关系，也不写审计；旧个人重点数据及接口在兼容期保留，清理前另行评估。需求 10 的员工合同档案依赖员工账号和私有 COS 附件能力，只面向 Web 管理端；AI、附件和完整历史月视图可按各自需求确认结果后再补。
