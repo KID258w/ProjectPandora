@@ -1,7 +1,7 @@
 package com.projectpandora.app.navigation
 
-import android.app.Activity
 import android.net.Uri
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Scaffold
@@ -53,7 +53,7 @@ fun PandoraApp(
     accountRepository: AccountRepository? = null,
     openNotificationsRequestId: Int = 0,
 ) {
-    val activity = LocalContext.current as? Activity
+    val activity = LocalActivity.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val context = LocalContext.current.applicationContext
     val tokenStorage = remember(context) { AndroidTokenStorage(context) }

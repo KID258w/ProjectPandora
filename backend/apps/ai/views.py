@@ -15,9 +15,12 @@ from apps.ai.serializers import (
     AIConsentSerializer,
     AIConversationDeleteSerializer,
     AIConversationListSerializer,
+    AIConversationPageSerializer,
     AIConversationSerializer,
+    AIConversationTitleSerializer,
     AIConversationTitleInputSerializer,
     AIMessageCreateInputSerializer,
+    AIMessagePageSerializer,
     AIMessageSerializer,
     AIUploadCompleteSerializer,
     AIUploadIntentInputSerializer,
@@ -30,6 +33,7 @@ from apps.ai.services import conversations as conversation_service
 from apps.core.api import (
     BusinessAPIView,
     EnvelopeSchema,
+    StandardPagination,
     paginated_response,
 )
 
@@ -117,9 +121,11 @@ class AIConsentView(BusinessAPIView):
 
 
 class AIConversationListCreateView(BusinessAPIView):
+    pagination_class = StandardPagination
+
     @extend_schema(
         tags=[AI_TAG], summary="列出本人的 AI 对话",
-        responses=AIConversationListSerializer, operation_id="ai_conversation_list",
+        responses={200: AIConversationPageSerializer}, operation_id="ai_conversation_list",
     )
     def get(self, request):
         queryset = conversation_service.list_conversations(request.user)
@@ -150,7 +156,7 @@ class AIConversationDetailView(BusinessAPIView):
     @extend_schema(
         tags=[AI_TAG], summary="修改对话标题",
         description="用户修改后的标题会被标记为人工标题，后续自动生成不会覆盖。",
-        request=AIConversationTitleInputSerializer, responses=AIConversationSerializer,
+        request=AIConversationTitleInputSerializer, responses=AIConversationTitleSerializer,
         operation_id="ai_conversation_update_title",
     )
     def patch(self, request, pk):
@@ -175,10 +181,12 @@ class AIConversationDetailView(BusinessAPIView):
 
 
 class AIMessageCollectionView(StreamingBusinessAPIView):
+    pagination_class = StandardPagination
+
     @extend_schema(
         tags=[AI_TAG], summary="查询对话消息历史",
         description="按时间正序返回消息及附件展示元数据；只包含本人当前对话的内容。",
-        responses=AIMessageSerializer, operation_id="ai_message_list",
+        responses={200: AIMessagePageSerializer}, operation_id="ai_message_list",
     )
     def get(self, request, pk):
         conversation = conversation_service.owned_conversation(request.user, pk)

@@ -17,9 +17,12 @@ import com.projectpandora.app.core.network.json
 import com.projectpandora.app.core.network.long
 import com.projectpandora.app.core.network.obj
 import com.projectpandora.app.core.network.string
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.RequestBody
@@ -196,15 +199,25 @@ class ApiAiAssistantRepository(
             throw IOException(detail.ifBlank { "AI 请求失败（${response.code()}），请重试。" })
         }
         val responseBody = response.body() ?: throw IOException("AI 服务没有返回流式响应，请重试。")
-        val job = currentCoroutineContext().job
-        val cancellation = job.invokeOnCompletion { responseBody.close() }
+        // Keep a child watcher alive while reading the blocking Okio source. Parent
+        // cancellation cancels this watcher immediately, closing the socket and
+        // unblocking readUtf8Line instead of waiting for the stream to finish.
+        val closeOnCancellation = CoroutineScope(currentCoroutineContext()).launch(
+            start = CoroutineStart.UNDISPATCHED,
+        ) {
+            try {
+                awaitCancellation()
+            } finally {
+                runCatching { responseBody.close() }
+            }
+        }
         return try {
             withContext(Dispatchers.IO) {
                 responseBody.source().use { source -> AiSseParser.read(source, onEvent) }
             }
         } finally {
-            cancellation.dispose()
-            responseBody.close()
+            closeOnCancellation.cancel()
+            runCatching { responseBody.close() }
         }
     }
 

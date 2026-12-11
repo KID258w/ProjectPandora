@@ -41,6 +41,20 @@ class AIConversationSerializer(serializers.Serializer):
     updated_at = serializers.DateTimeField()
 
 
+class AIConversationPageSerializer(serializers.Serializer):
+    count = serializers.IntegerField()
+    next = serializers.URLField(allow_null=True)
+    previous = serializers.URLField(allow_null=True)
+    results = AIConversationListSerializer(many=True)
+
+
+class AIConversationTitleSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    title = serializers.CharField(allow_null=True)
+    title_is_edited = serializers.BooleanField()
+    updated_at = serializers.DateTimeField()
+
+
 class AIConversationTitleInputSerializer(serializers.Serializer):
     title = serializers.CharField(max_length=120, allow_blank=False)
 
@@ -64,6 +78,13 @@ class AIMessageSerializer(serializers.ModelSerializer):
             "reply_to_id", "regenerated_from_id", "error_message", "created_at",
         ]
         read_only_fields = fields
+
+
+class AIMessagePageSerializer(serializers.Serializer):
+    count = serializers.IntegerField()
+    next = serializers.URLField(allow_null=True)
+    previous = serializers.URLField(allow_null=True)
+    results = AIMessageSerializer(many=True)
 
 
 class AIMessageCreateInputSerializer(serializers.Serializer):

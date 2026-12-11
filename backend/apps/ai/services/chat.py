@@ -114,17 +114,18 @@ def _user_facing_error(exc):
 
 def stream_answer(*, conversation, user_message, assistant_message, request_id, regenerate=False):
     """SSE 生成器：message_started → assistant_delta* → message_completed | error。"""
-    yield sse_event("message_started", {
-        "user_message_id": user_message.pk,
-        "assistant_message_id": assistant_message.pk,
-        "requestId": request_id,
-    })
-
     pieces = []
     last_flush = time.monotonic()
-    selected = list(user_message.attachments.order_by("created_at", "id"))
     attempt = 0
     try:
+        # Keep the first yield inside the guarded section too: a client may disconnect
+        # before it receives this event, and that must not leave the row GENERATING.
+        yield sse_event("message_started", {
+            "user_message_id": user_message.pk,
+            "assistant_message_id": assistant_message.pk,
+            "requestId": request_id,
+        })
+        selected = list(user_message.attachments.order_by("created_at", "id"))
         while True:
             # 重新生成时不把该消息的旧回答再喂回模型。
             messages, needs_file_model = context_service.build_chat_messages(

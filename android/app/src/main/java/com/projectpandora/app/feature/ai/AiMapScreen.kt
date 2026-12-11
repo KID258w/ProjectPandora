@@ -56,6 +56,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.mikepenz.markdown.m3.Markdown
+import com.mikepenz.markdown.model.rememberMarkdownState
 import com.projectpandora.app.core.network.businessMessage
 import com.projectpandora.app.ui.theme.PandoraColors
 import kotlinx.coroutines.CancellationException
@@ -122,6 +124,7 @@ fun AiMapScreen(repository: AiAssistantRepository) {
         scope.launch {
             selectedConversation = conversation
             messages = emptyList()
+            draft = ""
             queuedAttachments.clear()
             screenError = ""
             busy = true
@@ -296,7 +299,9 @@ fun AiMapScreen(repository: AiAssistantRepository) {
     }
 
     fun retryChatAction() {
-        val assistantIndex = messages.indexOfLast { it.role == "assistant" && it.status in setOf("failed", "error") }
+        val assistantIndex = messages.indexOfLast {
+            it.role == "assistant" && it.status in setOf("failed", "error", "stopped")
+        }
         val failedUserId = if (assistantIndex > 0) messages.take(assistantIndex).lastOrNull { it.role == "user" }?.id else null
         when {
             failedUserId != null -> requestRegenerate(failedUserId)
@@ -698,22 +703,35 @@ private fun MessageBubble(message: AiMessage, onCopy: (String) -> Unit, onRegene
             colors = CardDefaults.cardColors(containerColor = if (isUser) PandoraColors.AmberPale else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)),
         ) {
             Column(Modifier.padding(horizontal = 14.dp, vertical = 11.dp)) {
-                if (message.content.isNotBlank()) Text(message.content, style = MaterialTheme.typography.bodyLarge)
+                if (message.content.isNotBlank()) {
+                    if (isUser) {
+                        Text(message.content, style = MaterialTheme.typography.bodyLarge)
+                    } else {
+                        Markdown(
+                            markdownState = rememberMarkdownState(message.content, retainState = true),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
                 if (message.attachments.isNotEmpty()) {
                     if (message.content.isNotBlank()) Spacer(Modifier.height(8.dp))
                     message.attachments.forEach { attachment ->
                         Text("▧  ${attachment.name}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                if (message.status in setOf("failed", "error")) {
+                if (message.status in setOf("failed", "error", "stopped")) {
                     Spacer(Modifier.height(6.dp))
-                    Text(message.errorMessage.ifBlank { "回答未完成" }, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                    val fallback = if (message.status == "stopped") "回答已停止" else "回答未完成"
+                    Text(message.errorMessage.ifBlank { fallback }, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
                 }
             }
         }
-        if (!isUser && (message.content.isNotBlank() || message.status in setOf("failed", "error"))) {
+        val canRegenerate = message.status in setOf("failed", "error", "stopped")
+        if (!isUser && (message.content.isNotBlank() || canRegenerate)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { onCopy(message.content) }) { Text("复制") }
+                if (message.content.isNotBlank()) {
+                    TextButton(onClick = { onCopy(message.content) }) { Text("复制") }
+                }
                 if (onRegenerate != null) TextButton(onClick = onRegenerate) { Text("重新生成") }
             }
         }
