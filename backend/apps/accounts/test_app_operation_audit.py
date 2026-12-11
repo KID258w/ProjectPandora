@@ -193,9 +193,10 @@ class AppOperationAuditApiTests(APITestCase):
         self.assertEqual(create_row.object_label_snapshot, "上线新接口")
         self.assertIsNone(create_row.before_data)
         self.assertEqual(create_row.after_data["title"], "上线新接口")
-        self.assertEqual(create_row.after_data["assignee_id"], {
+        # 统一负责人集合后，审计快照键为 assignee_ids，值为操作时姓名快照。
+        self.assertEqual(create_row.after_data["assignee_ids"], [{
             "id": self.leader.pk, "display_name": self.leader.display_name,
-        })
+        }])
 
         # 创建人修改任务定义
         edited = self.client.patch(f"/api/v1/app/tasks/{task.pk}/", {"title": "上线新接口 v2"}, format="json")

@@ -22,7 +22,7 @@ ALLOWED_VALUE_FIELDS = {
     Module.PROFILE: frozenset({"display_name", "username"}),
     Module.TASKS: frozenset({
         "title", "description", "required_materials", "association_note",
-        "estimated_start_at", "due_at", "assignee_id", "secondary_assignee_ids", "tag_ids",
+        "estimated_start_at", "due_at", "assignee_ids", "assignee_id", "secondary_assignee_ids", "tag_ids",
         "attachment_ids",
         "approval_status", "completion_status", "lifecycle_status", "decision",
         "approval_round", "cancellation_reason", "content", "comment",
@@ -103,8 +103,14 @@ def _sanitized_values(values, module):
             from apps.tags.services import tag_name_snapshots
 
             value = tag_name_snapshots(value)
-        elif key == "assignee_id":
+        elif key in {"assignee_id", "secondary_assignee_ids"}:
             value = user_reference_snapshot(value)
+        elif key == "assignee_ids":
+            # 统一负责人集合：视图已传入 [{id, display_name}] 快照，兼容旧调用方的纯 ID 数组。
+            value = [
+                user_reference_snapshot(item) if not isinstance(item, dict) else item
+                for item in (value or [])
+            ]
         cleaned[key] = _json_safe(value)
     return cleaned or None
 
