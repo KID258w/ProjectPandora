@@ -429,6 +429,14 @@ Content-Type: application/json
 | `POST /api/v1/app/ai/conversations/{id}/attachments/upload-intents/` | 为当前用户/对话附件申请私有 COS 短时上传地址 |
 | `POST /api/v1/app/ai/attachments/{id}/complete/` | 后端核对 COS 对象后确认附件上传完成 |
 
+以上路由在 Issue #65 后端（`apps.ai`）已实现，均只接受 Android 业务用户令牌，Web 管理员没有读取入口。
+
+- **同意门禁**：发送消息、重新生成回答和申请附件上传前都要求当前 `AI_CONSENT_POLICY_VERSION` 的同意记录；缺失时返回 `403`，`data.detail` 为「请先阅读并同意 AI 数据处理说明。」，错误码 `ai_consent_required`，此时不落库消息也不调用模型。
+- **用户隔离**：所有路径按对话归属用户过滤；他人的对话、消息、附件一律返回 `404`，不泄露存在性。
+- **附件限制**：每条消息最多 5 个附件、单个文件不超过 20 MB；类型白名单为常见图片（PNG/JPEG/GIF/WebP）、PDF、DOC/DOCX、XLS/XLSX、PPT/PPTX 和 TXT。服务端校验是最终依据，客户端提示不能替代。
+- **消息状态**：`user` 消息固定 `completed`；`assistant` 消息为 `generating`/`completed`/`failed`/`stopped`，失败与停止保留 `error_message` 供 App 展示重试。
+- **标题**：首轮回答完成后自动生成；`PATCH` 修改标题会置 `title_is_edited=true`，之后不再被自动覆盖。
+
 AI 助手只处理用户在当前对话中输入的消息和附件，不自动访问任务、日志、组织或人员数据。首用数据处理同意、用户隔离、私有 COS 原件保存和服务端 DeepSeek 凭证均由后端负责；MBTI 与情绪树洞接口不属于当前一期。
 
 ## 4. 各 API 请求与响应示例
@@ -3550,15 +3558,22 @@ Web 管理员与 App 业务用户分别使用各自的认证空间申请上传�
 
 每个业务附件组最多 10 个文件、每个文件最多 10 MiB，类型白名单为 PDF、PNG、JPEG、TXT、DOC、DOCX、XLS、XLSX。前端提示不能替代后端校验。旧版 `MEDIA_ROOT` 文件的线上迁移和 COS 环境变量配置见[对象存储接入指南](cos-storage-prerequisites.md)。
 
-### 5.2 AI 聊天附件（规划）
+### 5.2 AI 聊天附件（已实现）
 
-AI 聊天附件使用第 3.6 节所列 AI 专用上传路由和独立归属记录，不复用公司事项/任务的业务附件关联。原件保存在私有 COS；后端确认上传者、对话归属、文件类型、大小和数量后，才允许将文件交给 DeepSeek Files API。首版每条消息最多 5 个文件、每个文件最多 20 MB，支持常见图片、PDF、Word、Excel、PowerPoint 和 TXT。DeepSeek 文件引用失效时，后端可以从 COS 原件重新上传。删除对话立即撤销 Pandora 访问并安排删除 COS 对象；供应商侧保留规则需上线前核实。
+AI 聊天附件使用第 3.6 节所列 AI 专用上传路由和独立归属记录（`ai_attachment`），不复用公司事项/任务的业务附件关联。原件保存在私有 COS；后端确认上传者、对话归属、文件类型、大小和数量后，才允许将文件交给 DeepSeek Files API。首版每条消息最多 5 个文件、每个文件最多 20 MB，支持常见图片、PDF、Word、Excel、PowerPoint 和 TXT。DeepSeek 文件引用失效时，后端可以从 COS 原件重新上传。删除对话立即撤销 Pandora 访问并安排删除 COS 对象；供应商侧保留规则需上线前核实。
+
+实现要点：
+
+- 客户端只拿到短时 PUT 地址与 `Content-Type`，不会获得 COS 密钥或永久 URL；完成确认由后端用 COS `HEAD` 核对对象存在、字节数与 MIME 后才置为 `ready`。
+- `pending`/`ready` 状态的附件超过 `AI_ATTACHMENT_ORPHAN_TTL_HOURS`（默认 24 小时）未关联时进入清理队列；删除失败的对象的行保留并累计 `delete_attempts`，可用 `python manage.py cleanup_ai_attachments` 重试。
+- 附件在 DeepSeek Files API 上传时即完成解析，对话请求用 `{"type":"file","file_id":…}` 内容块引用；引用失效时后端从 COS 原件重新上传并自动重试一次，不影响历史消息展示。
+- 服务端部署与 DeepSeek 配置见[AI 助手后端说明](ai-assistant.md)。
 
 ## 6. 联调前待定项
 
 1. 管理员与业务用户采用独立 Django 用户模型还是同一认证表的类型隔离；JWT 的受众和密钥策略。
 2. 组织调整后，历史日志/任务查看权限按当前组织关系还是创建时组织快照计算。
-3. DeepSeek 服务商侧对话/文件数据留存与删除规则、调用限制和超时重试策略。
+3. DeepSeek 服务商侧对话/文件数据留存与删除规则（需在上线前核实并在数据处理说明中告知）、套餐额度与限流策略。
 4. 精确分页上限、字段长度、错误码清单、访问频率限制和刷新令牌有效期。
 
 ## 7. 与 Swagger 的关系

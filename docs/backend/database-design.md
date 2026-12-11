@@ -503,25 +503,76 @@ Issue2 已调整用户角色/组织约束，使负责人撤销或停用后的过
 
 该表只保存成功登录和成功的核心 App 写操作；失败操作、只读访问、个人重点排序和通知已读不写入。审计按字段白名单记录任务、日志、进度、验收和评论等业务值的修改前后值。日志回复的审计保存 `reply_to_id` 与操作时目标作者名称；本人删评审计保存删除前正文及 `is_deleted`、`deleted_at` 结果。标签关联的 `tag_ids` 数组按关联顺序保存 `{id, name}`；任务负责人集合 `assignee_ids` 保存 `[{id, display_name}]`，名称均为操作时快照。旧记录的数字标签或员工 ID 由详情 API 尽可能从保留记录解析。不得保存密码、完整身份证号、认证令牌或头像二进制；密码、身份证号等敏感变更最多记录字段名。操作者姓名、职位和部门/团队名称使用操作时快照，避免后续个人资料或组织调整改写历史展示。审计行通过应用 API 只读，不提供修改或删除操作；Web 管理端分页查询时默认按 `created_at` 倒序，详情接口才返回 `before_data`/`after_data`。审计写入在 App 写操作的同一事务中完成，写入失败时业务变更一起回滚。不新增任务或日志的常规 Web 浏览接口，也不提供一键恢复。留存期限待确认，MVP 不自动清理。
 
-#### `ai_consent_record`
+#### AI 助手四张表（Issue #65 后端已实现，迁移 `ai.0001_initial`）
+
+AI 助手使用独立命名空间的四张表，不复用业务附件关联，也不与任务、日志、组织或员工数据建立任何外键关系。
+
+##### `ai_consent_record`
 
 | 字段 | 类型 / 约束 | 说明 |
 |---|---|---|
 | `id` | 主键 | 授权记录 ID |
-| `user_id` | 用户外键 | 用户 |
-| `policy_version` | 字符串 | 同意的数据处理说明版本 |
+| `user_id` | 用户外键，CASCADE | 同意的业务用户 |
+| `policy_version` | 字符串(16) | 同意的数据处理说明版本，当前 `AI_CONSENT_POLICY_VERSION` |
 | `consented_at` | 时间 | 明确同意时间 |
-| `withdrawn_at` | 可空时间 | 撤回授权时间（撤回流程待确定） |
 
-#### `ai_conversation` 与 `ai_message`
+唯一约束 `(user_id, policy_version)` 保证同一版本只记录一次；按 `(user_id, consented_at)` 建索引。后端每次发送消息、重新生成和申请附件上传前都校验当前版本是否存在同意记录，缺失时返回 `403 ai_consent_required`，既不落库消息也不调用模型。撤回授权流程未实现，不设 `withdrawn_at`。
 
-`ai_conversation` 保存 `id`、`user_id`、`title`、`title_is_edited`、`created_at`、`updated_at` 和删除状态。首轮对话后自动生成标题；用户修改后设置人工编辑标记，后续自动标题不覆盖它。`ai_message` 保存 `id`、`conversation_id`、`role`（`user`/`assistant`）、`content`、`status`、可选的原用户消息关联（用于重新生成回答）及 `created_at`。对话和消息均按用户所有权校验；每次 DeepSeek 请求只使用当前会话历史。删除会话后立即从用户查询和后续模型上下文中排除，并启动关联附件清理。
+##### `ai_conversation`
 
-#### `ai_attachment`
+| 字段 | 类型 / 约束 | 说明 |
+|---|---|---|
+| `id` | 主键 | 对话 ID |
+| `owner_id` | 用户外键，CASCADE | 对话归属用户；所有读写按此过滤 |
+| `title` | 可空字符串(120) | 首轮回答后自动生成 |
+| `title_is_edited` | 布尔 | 用户手动改名后为 `true`，自动标题不再覆盖 |
+| `created_at`, `updated_at` | 时间 | `updated_at` 随新消息与改名刷新，用于列表倒序 |
 
-AI 聊天附件使用独立记录，不建立任务、日志等业务对象关联。记录至少包含 `id`、`user_id`、`conversation_id`、可空 `message_id`（完成上传后、发送消息前可暂存）、`original_name`、`mime_type`、`size_bytes`、私有 COS `object_key`、上传状态、可空 DeepSeek `file_id`/过期时间及创建时间。消息发送时服务端校验附件已完成上传且属于当前用户和会话，再绑定到对应用户消息。
+按 `(owner_id, -updated_at)` 建索引。删除对话为物理删除：消息级联删除，附件行保留用于 COS 清理（见下）。
 
-COS 原件是 Pandora 保存的附件副本；DeepSeek 文件 ID 仅用于模型处理，不能替代 COS 原件。后端对 DeepSeek 临时文件引用过期的情况可从 COS 重新上传。删除会话时立即撤销应用内访问，COS 对象和记录进入可重试清理；供应商收到的数据及其删除行为受服务商策略约束。
+##### `ai_message`
+
+| 字段 | 类型 / 约束 | 说明 |
+|---|---|---|
+| `id` | 主键 | 消息 ID |
+| `conversation_id` | 外键，CASCADE | 所属对话 |
+| `role` | 枚举 | `user` / `assistant` |
+| `content` | 文本 | 用户正文或模型回答；生成中会增量落库 |
+| `status` | 枚举 | `generating` / `completed` / `failed` / `stopped` |
+| `reply_to_id` | 可空自关联 | 助手消息回答的那条用户消息 |
+| `regenerated_from_id` | 可空自关联 | 重新生成时指向被替代的旧回答，旧回答保留 |
+| `model_name` | 字符串(64) | 实际使用的模型标识 |
+| `error_message` | 字符串(300) | 失败或停止原因，用于 App 展示 |
+| `created_at`, `updated_at` | 时间 | 生成期间 `updated_at` 随增量内容刷新 |
+
+按 `(conversation_id, created_at)` 与 `(conversation_id, role)` 建索引。上下文只读取同一对话内 `completed`/`stopped` 且有内容的消息，按条数与字符预算裁剪。
+
+##### `ai_attachment`
+
+| 字段 | 类型 / 约束 | 说明 |
+|---|---|---|
+| `id` | 主键 | 附件 ID |
+| `uploader_id` | 用户外键，PROTECT | 上传者；不可越权引用他人附件 |
+| `conversation_id` | 可空外键，SET_NULL | 所属对话；删除对话时置空以便继续清理 |
+| `message_id` | 可空外键，SET_NULL | 关联的用户消息 |
+| `object_key` | 唯一字符串(512) | 私有 COS 对象键，格式 `ai-attachments/<uuid>` |
+| `original_name`, `mime_type`, `size_bytes` | 字符串 / 整数 | 展示元数据与服务端校验依据 |
+| `status` | 枚举 | `pending` / `ready` / `linked` / `delete_pending` |
+| `intent_expires_at` | 可空时间 | 上传地址有效期 |
+| `orphan_expires_at` | 可空时间 | 未关联附件的保留截止时间 |
+| `uploaded_at` | 可空时间 | 完成确认时间 |
+| `deepseek_file_id` | 字符串(120) | 服务商 Files API 临时引用（`file-api-…`），对话中以 file 内容块使用 |
+| `deepseek_file_expires_at` | 可空时间 | 服务商 `expires_at`；到期或请求被拒时从 COS 原件重新上传 |
+| `delete_attempts`, `last_delete_error` | 整数 / 字符串 | COS 删除重试计数与最后一次错误 |
+
+按 `(status, orphan_expires_at)`、`(uploader_id, status)`、`(message_id, created_at)` 建索引。COS 原件是 Pandora 保存的副本；DeepSeek 文件 ID 只是可过期的临时引用，不能替代原件。
+
+##### 生命周期与清理
+
+- 上传：`pending`（已签发短时 PUT）→ 后端 COS `HEAD` 核对大小与 MIME → `ready`。
+- 发送：`ready` → 绑定用户消息 → `linked`，同时清空 `orphan_expires_at`。
+- 删除对话：关联附件批量置为 `delete_pending`，`conversation_id`/`message_id` 置空，随后删除对话与消息。
+- 清理：`cleanup_ai_attachments` 把超期未关联（`pending`/`ready` 且 `orphan_expires_at` 已过）的附件入队，并重试 `delete_pending` 的 COS 删除；失败保留行并累计 `delete_attempts`，可重复执行。
 
 ### 3.7 员工劳动合同档案（需求 10，规划）
 
@@ -593,7 +644,7 @@ Issue #29 的后端实现直接查询现有 `tasks_task`、`tasks_taskchangehist
 - 公司事项：`(status, sort_order)`；发布上限 10 由事务/服务层校验，不能只依赖单行约束。
 - Web 管理员操作记录：`(created_at, id)`、`(actor_id, created_at)`、`(module, created_at)`；员工 App 操作记录：`(created_at, id)`、`(actor_id, created_at)`、`(module, created_at)`、`(object_type, object_id, created_at)`。
 - JSON 字段只用于确有动态结构的数据（如审计快照），核心业务查询字段应保持关系列。
-- AI 对话按 `(user_id, updated_at)` 排序，消息按 `(conversation_id, created_at, id)` 读取，附件按 `(user_id, conversation_id, status)` 校验所有权和上传状态。
+- AI 对话按 `(owner_id, -updated_at)` 排序（`ai_conversation_owner_time`），消息按 `(conversation_id, created_at, id)` 读取（`ai_message_conv_time`、`ai_message_conv_role`），附件按 `(uploader_id, status)`、`(status, orphan_expires_at)`、`(message_id, created_at)` 校验与清理（`ai_attachment_owner_state`、`ai_attachment_orphan`、`ai_attachment_message`）。
 - 对 `User`、组织、已引用审计对象采用停用或保护删除；对个人 AI 会话的删除按隐私和留存政策另行设计。
 
 ## 6. 尚待确认
