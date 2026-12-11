@@ -89,7 +89,7 @@ Issue #8 已实现路由：`GET, POST /api/v1/app/personal-items/`、`GET, PATCH
 
 需求 09 的每日事项接口与首页内嵌月历已由 Issue #8 实现。月历由每日事项日期范围接口读取；`GET /api/v1/app/home/` 中保留的 `personal_daily_items` 是兼容摘要，不是首页完整月历的数据源。每日事项替代首页旧个人重点面板的数据用途，但不复用旧表，也不自动迁移旧个人重点数据。
 
-公司事项旧版本地 multipart 上传/删除路由已退役。`content_company_item_attachment` 模型暂时保留给 `migrate_legacy_company_item_attachments` 读取旧记录；新 API 只读写 `attachments_businessattachment` 和三类业务关联表。服务器若有旧附件，需在切换前后按[对象存储接入指南](cos-storage-prerequisites.md)完成数据迁移。
+公司事项旧版本地 multipart 上传/删除路由已退役。`content_company_item_attachment` 模型暂时保留给 `migrate_legacy_company_item_attachments` 读取旧记录；现行 API 通过 `attachments_businessattachment` 和各自的业务关联表读写文件。服务器若有旧附件，需在切换前后按[对象存储接入指南](cos-storage-prerequisites.md)完成数据迁移。
 
 | App 组织关系 | `GET /api/v1/app/organization/tree/`、`GET /api/v1/app/organization/members/{id}/`、`GET /api/v1/app/organization/members/{id}/avatar/` |
 | OpenAPI Schema / Swagger UI / ReDoc | `/api/schema/`、`/api/docs/`、`/api/redoc/` |
@@ -218,13 +218,13 @@ Issue #1 的账号创建对齐已实现：`POST /api/v1/admin/users/` 使用 `us
 
 列表与详情响应均设置 `Cache-Control: no-store`。未登录返回 `401`，非管理员返回 `403`，记录不存在返回 `404`。审计读取不改变记录状态，也不产生新的员工 App 操作记录。
 
-### 2.3 员工劳动合同档案（规划，尚未实现）
+### 2.3 员工劳动合同档案（Issue #69 后端已实现）
 
-以下接口是需求 10 的后端设计草案，不代表当前 API 已存在；路径与字段在对应 GitHub Issue 和 OpenSpec change 评审后定稿。仅有效 Web 管理员令牌可以调用，员工合同不得通过 Android API 读取或修改。
+以下接口沿用统一响应封装。仅有效 Web 管理员令牌可操作现有业务员工的合同档案，含停用员工。档案、写入和文件地址响应均设置 `Cache-Control: no-store`。
 
 | 功能 | 方法与路径 | 用途 / 主要权限 |
 |---|---|---|
-| 员工列表合同提醒 | `GET /api/v1/admin/users/`（扩展响应） | 每名员工返回 `contract_summary.expiring_soon`，供员工行显示 14 天红点；三种合同状态在抽屉档案响应中返回 |
+| 员工列表合同提醒 | `GET /api/v1/admin/users/`（扩展响应） | 每行返回 `contract_summary: {status, expiring_soon}` |
 | 员工合同档案 | `GET /api/v1/admin/users/{user_id}/contracts/` | 返回该员工的当前合同、待生效续签、历史记录及文件元数据；不返回 COS 地址 |
 | 登记合同或续签 | `POST /api/v1/admin/users/{user_id}/contracts/` | 建立新合同记录并关联已完成上传的主文件、补充文件 |
 | 编辑合同记录 | `PATCH /api/v1/admin/users/{user_id}/contracts/{contract_id}/` | 修改日期和文件关联；员工归属只读；不提供合同记录删除接口 |
@@ -232,11 +232,13 @@ Issue #1 的账号创建对齐已实现：`POST /api/v1/admin/users/` 使用 `us
 | 合同文件预览地址 | `GET /api/v1/admin/users/{user_id}/contracts/{contract_id}/files/{file_id}/preview-url/` | 重新校验管理员及合同文件关联；仅 PDF、PNG、JPEG 返回短时内联预览地址 |
 | 合同文件下载地址 | `GET /api/v1/admin/users/{user_id}/contracts/{contract_id}/files/{file_id}/download-url/` | 重新校验管理员及合同文件关联，返回短时附件下载地址 |
 
-登记请求包含 `signed_date`、`start_date`、`end_date`、`main_attachment_id` 和 `supplement_attachment_ids`。编辑请求仅提交需变更字段；若提交 `supplement_attachment_ids`，它表示保存后的完整补充文件集合。接口校验员工为业务账号、日期有效、上传文件已完成且用途为 `employee_contract`，总文件数不超过 10（含主合同），单文件不超过 10 MiB，并沿用现有扩展名白名单。超限或文件状态/归属不符时拒绝保存。
+登记必填 `signed_date`、`start_date`、`end_date` 和 `main_attachment_id`。日期使用 `YYYY-MM-DD`。可选 `supplement_attachment_ids` 默认空数组。编辑时省略字段保留原值，传入补充文件数组则整体替换，空数组清空。新增文件必须由当前管理员上传、完成校验且尚未关联。每条合同最多一份主合同和九份补充材料，同一文件 ID 不可重复，文件不能为空，单文件不超过 10 MiB。
 
-员工合同摘要按 `Asia/Shanghai` 当前自然日和合同开始/结束日期计算，不持久化当前状态或到期红点。结束日当天仍有效；当前合同结束后，续签合同在其开始日期到达时成为当前合同。若下一份续签已经登记，旧合同的 `expiring_soon` 为 `false`。合同文件列表只返回 ID、文件名、类型、大小和用途等元数据；预览及下载单独按次签发地址。
+档案响应包含 `employee_id`、`display_name`、`status`、`expiring_soon`、`current_contract`（可为 `null`）、`pending_contracts` 和 `history`。状态值 `unsigned`、`active`、`expired` 分别表示未签订、有合同、已失效。档案和员工列表均按 `Asia/Shanghai` 自然日计算，开始日和结束日均有效。有效期重叠时优先保持较早开始的合同，同日起始按签订日期及 ID 倒序选择。待生效按开始日期排序，历史按签订日期和 ID 倒序。已登记并能延续当前有效期的续签会关闭旧合同的 14 天提醒。
 
-创建、续签和编辑与 `AdminAuditLog` 写入应在同一事务中完成，`module` 增加 `employee_contracts`；审计保存操作者、员工、操作类型和合同元数据变更，不保存文件内容、COS 密钥或签名 URL。替换或移除文件时先完成变更校验和关联更新，再撤销旧关联并删除旧 COS 对象；删除失败沿用附件删除重试机制。合同记录不硬删除，续签产生的新记录不会覆盖旧合同。
+合同记录在登记（201）、编辑（200）及档案读取中使用同一结构，含 `id`、`employee_id`、三个日期、`created_at`、`updated_at`、`main_attachment`（主文件）和 `supplement_attachments`（补充文件数组）。文件含 `id`（附件 ID，也是地址端点的 `file_id`）、`original_name`、`mime_type`、`size_bytes`、`purpose`、`role`（`main` 或 `supplement`）和 `can_preview`。地址响应含 `url` 和 `expires_at`，默认有效期 5 分钟。合同文件通过专用地址接口授权。上传 PUT 须携带授权响应的全部 `headers`。COS 不可用时返回 503。
+
+创建、续签和编辑与 `AdminAuditLog` 同事务提交，模块为 `employee_contracts`，动作分别为 `create`、`renew` 和 `edit`。新记录若延续已有更早开始的合同则归为续签。审计保留操作者、员工 ID、日期和文件元数据。文件替换先提交新关联，再删除旧 COS 对象。删除失败由附件清理命令重试。若旧文件的上传地址仍有效，清理等到上传地址过期再删除。
 
 ## 3. Android 业务端 API
 
@@ -3543,7 +3545,7 @@ Web 管理员与 App 业务用户分别使用各自的认证空间申请上传�
 
 | 方法与路径 | 用途 |
 |---|---|
-| `POST /api/v1/admin/attachments/upload-intents/` | Web 管理员为 `company_item` 附件申请临时上传授权 |
+| `POST /api/v1/admin/attachments/upload-intents/` | Web 管理员为 `company_item` 或 `employee_contract` 附件申请临时上传授权 |
 | `POST /api/v1/admin/attachments/{id}/complete/` | 后端用 COS `HEAD` 核对对象存在、字节数与 MIME 后，将附件标记为可关联 |
 | `GET /api/v1/admin/attachments/{id}/download-url/` | 管理员下载任意状态公司事项中的已关联附件 |
 | `POST /api/v1/app/attachments/upload-intents/` | App 为 `task_definition` 或 `task_submission` 附件申请临时上传授权；任务成果必须提交 `task_id` 并校验任务及负责人权限 |

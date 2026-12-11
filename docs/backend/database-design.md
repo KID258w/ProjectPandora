@@ -14,7 +14,7 @@ COS 基础设施前置已完成。新的业务附件表由 `attachments/0001_ini
 
 `content_company_item` 保存标题、摘要、正文、`draft/published/offline` 状态、手动顺序、发布人与发布/下线时间及最近一次下线原因（重新发布时清空），索引 `(status, sort_order)`；发布上限 10 条由服务层在事务内校验（SQLite 下靠单写入者，MySQL 下对已发布行加锁）。旧表 `content_company_item_attachment` 保留为迁移来源，原管理端本地 multipart 路由已退役；Web 事项附件改由统一 COS 附件元数据和 `attachments_companyitemattachmentlink` 关联。任务定义和每次成果提交分别通过独立关联表保存附件，不把文件二进制放入数据库。详情接口只返回文件元数据，签名下载地址按次授权生成。`home_personal_focus_task` 保存用户自选的任务顺序，`(user_id, task_id)` 与 `(user_id, sort_order)` 唯一；`home_personal_focus_state` 以一对一保存首次预填时间。首页其余三个面板直接读取 `content_company_item`、`tasks_task` 与 `logs_daily_log`，不另建摘要表；`AdminAuditLog.module` 扩展 `company_items` 记录事项创建、编辑、发布、下线、排序与附件操作。管理端事项接口写审计，App 端全部只读。
 
-## 需求 10 / 员工劳动合同档案（规划，尚未实现）
+## 需求 10 / 员工劳动合同档案（Issue #69）
 
 合同元数据保存在关系数据库，文件仍使用现有私有 COS。合同记录与员工账号分离；续签建立新合同记录，旧合同记录和文件保留。当前合同状态和 14 天到期红点由有效日期及后续续签记录即时计算，不在数据库保存可变的 `is_current` 或状态字段。文件替换时，新文件校验并关联成功后，移除旧文件关联并删除旧 COS 对象；失败时保留原文件。完整页面和业务规则见 [`docs/requirements/10-employee-contract-management.md`](../requirements/10-employee-contract-management.md)。
 
@@ -473,14 +473,14 @@ Issue2 已调整用户角色/组织约束，使负责人撤销或停用后的过
 |---|---|---|
 | `id` | 主键 | 审计记录 ID |
 | `actor_id` | 管理员外键 | 执行管理操作的账号 |
-| `module` | 字符串/枚举 | 已有 `users`、`organization`、`company_items` 等；员工合同计划新增 `employee_contracts` |
+| `module` | 字符串/枚举 | 已有 `users`、`organization`、`company_items` 等；员工合同使用 `employee_contracts` |
 | `action` | 字符串 | 创建、修改、停用、发布等 |
 | `object_type`, `object_id` | 字符串 | 被操作对象类型和 ID |
 | `result` | 枚举 | `success` / `failure` |
 | `before_data`, `after_data` | JSON，可空 | 变更前后摘要；敏感字段必须脱敏 |
 | `created_at` | 时间 | 操作时间 |
 
-记录 Web 管理端组织/账号/事项等操作；Issue5 公司重要事项管理操作也写入该表，`module` 扩展支持 `company_items`。员工合同功能计划扩展 `employee_contracts` 模块。不在此表中保存密码、令牌、AI 私密对话正文或完整日志正文。员工在 App 的任务、日志等操作使用下方独立的 `app_operation_audit_log`。按时间/管理员/模块索引；不与员工 App 操作记录混用。
+记录 Web 管理端组织/账号/事项等操作；Issue5 公司重要事项管理操作也写入该表，`module` 扩展支持 `company_items`。员工合同功能使用 `employee_contracts` 模块。不在此表中保存密码、令牌、AI 私密对话正文或完整日志正文。员工在 App 的任务、日志等操作使用下方独立的 `app_operation_audit_log`。按时间/管理员/模块索引；不与员工 App 操作记录混用。
 
 #### `app_operation_audit_log`（Issue #30 已实现，迁移 `accounts.0013_appoperationauditlog`）
 
@@ -574,9 +574,9 @@ AI 助手使用独立命名空间的四张表，不复用业务附件关联，�
 - 删除对话：关联附件批量置为 `delete_pending`，`conversation_id`/`message_id` 置空，随后删除对话与消息。
 - 清理：`cleanup_ai_attachments` 把超期未关联（`pending`/`ready` 且 `orphan_expires_at` 已过）的附件入队，并重试 `delete_pending` 的 COS 删除；失败保留行并累计 `delete_attempts`，可重复执行。
 
-### 3.7 员工劳动合同档案（需求 10，规划）
+### 3.7 员工劳动合同档案（需求 10）
 
-本节是逻辑数据模型草案，尚未建表或迁移。劳动合同属于员工账号的独立档案；合同文件继续使用 `attachments_businessattachment` 的私有 COS 对象和元数据，再通过单独的合同文件关联表授权读取。不能把合同误当成事件纪、任务或成果提交的附件，也不能复用这些业务对象的可见性规则。
+数据库迁移为 `accounts/0014_employee_contracts` 和 `attachments/0002_employee_contracts`。劳动合同属于员工账号的独立档案；合同文件继续使用 `attachments_businessattachment` 的私有 COS 对象和元数据，再通过单独的合同文件关联表授权读取。不能把合同误当成事件纪、任务或成果提交的附件，也不能复用这些业务对象的可见性规则。
 
 #### `accounts_employeecontract`
 
@@ -598,16 +598,16 @@ AI 助手使用独立命名空间的四张表，不复用业务附件关联，�
 |---|---|---|
 | `id` | 主键 | 文件关联 ID |
 | `contract_id` | `accounts_employeecontract` 外键，PROTECT | 所属合同档案 |
-| `attachment_id` | `attachments_businessattachment` 外键，唯一 | 私有 COS 文件元数据对象；用途必须为 `employee_contract` 且状态为 `ready` 或 `linked` |
+| `attachment_id` | `attachments_businessattachment` 外键，唯一 | 私有 COS 文件元数据对象，使用 PROTECT。用途为 `employee_contract`，通过校验后从 `ready` 进入 `linked` |
 | `role` | 枚举 | `main`（主合同）或 `supplement`（补充材料） |
 | `sort_order` | 非负整数 | 抽屉内的文件显示顺序 |
 | `created_at` | 时间 | 文件关联时间 |
 
-每份合同必须且只能关联一个 `main` 文件；补充文件可选，合同总文件数最多 10 个。数据库通过唯一约束避免同一附件被重复关联或用于多条合同；主文件数量和总数由事务服务层校验。文件用途枚举 `purpose` 计划新增 `employee_contract`，上传由 Web 管理员发起，不开放 App 端合同上传或读取。
+每份合同必须且只能关联一个 `main` 文件；补充文件可选，合同总文件数最多 10 个。数据库通过唯一约束避免同一附件被重复关联或用于多条合同；数据库约束每条合同最多一份主文件，事务服务层保证必有主文件和最多十份文件。文件用途 `employee_contract` 由 Web 管理员发起上传，不开放 App 端合同上传或读取。
 
-替换或移除文件时，先验证变更并在事务中切换文件关联；切换成功后删除旧对象。删除失败时将旧对象标记为 `delete_pending` 并由现有附件清理/重试机制处理；新文件上传或校验失败时保留当前关联。合同文件内容不进入数据库。
+替换或移除文件时，先验证变更并在事务中切换文件关联；切换成功后删除旧对象。移除关联时将旧对象标记为 `delete_pending`，提交后尝试删除。上传地址尚未过期的文件以及删除失败的对象由清理命令后续处理；新文件上传或校验失败时保留当前关联。合同文件内容不进入数据库。
 
-`AdminAuditLog.module` 计划新增 `employee_contracts`，记录合同登记、续签和编辑的管理员、员工、操作类型及日期/文件元数据变更；不保存文件内容、COS 密钥或短时签名地址。合同表建议按 `(employee_id, start_date)` 和 `(employee_id, end_date)` 建索引，便于读取员工合同时间线和计算当前状态。
+`AdminAuditLog.module` 使用 `employee_contracts`，记录合同登记、续签和编辑的管理员、员工、操作类型及日期/文件元数据变更；不保存文件内容、COS 密钥或短时签名地址。合同表按 `(employee_id, start_date)` 和 `(employee_id, end_date)` 建索引，便于读取员工合同时间线和计算当前状态。
 
 ## 4. 工作视图动态的存储方式
 

@@ -7,6 +7,7 @@ class BusinessAttachment(models.Model):
         COMPANY_ITEM = "company_item", "公司事项"
         TASK_DEFINITION = "task_definition", "任务定义"
         TASK_SUBMISSION = "task_submission", "任务成果"
+        EMPLOYEE_CONTRACT = "employee_contract", "员工合同"
 
     class Status(models.TextChoices):
         PENDING = "pending", "待确认上传"
@@ -87,5 +88,29 @@ class TaskSubmissionAttachmentLink(models.Model):
         constraints = [
             models.UniqueConstraint(
                 fields=["submission", "attachment"], name="unique_submission_attachment_link",
+            ),
+        ]
+
+
+class EmployeeContractAttachmentLink(models.Model):
+    class Role(models.TextChoices):
+        MAIN = "main", "主合同"
+        SUPPLEMENT = "supplement", "补充材料"
+
+    contract = models.ForeignKey(
+        "accounts.EmployeeContract", on_delete=models.PROTECT, related_name="file_links",
+    )
+    attachment = models.OneToOneField(
+        BusinessAttachment, on_delete=models.PROTECT, related_name="employee_contract_link",
+    )
+    role = models.CharField(max_length=12, choices=Role.choices)
+    sort_order = models.PositiveSmallIntegerField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["sort_order", "id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["contract"], condition=models.Q(role="main"), name="one_main_file_per_contract",
             ),
         ]
