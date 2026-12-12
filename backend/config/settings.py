@@ -223,6 +223,7 @@ SPECTACULAR_SETTINGS = {
     "ENUM_NAME_OVERRIDES": {
         "AdminAuditModuleEnum": "apps.accounts.models.AdminAuditLog.Module",
         "AdminAuditResultEnum": "apps.accounts.models.AdminAuditLog.Result",
+        "EmployeeContractStatusEnum": "apps.accounts.contracts.CONTRACT_STATUS_CHOICES",
         "AppOperationAuditModuleEnum": "apps.accounts.models.AppOperationAuditLog.Module",
         "AppOperationAuditResultEnum": "apps.accounts.models.AppOperationAuditLog.Result",
     },

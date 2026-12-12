@@ -1,5 +1,6 @@
 from django.urls import path
 from . import api_views as views
+from . import contract_views
 
 urlpatterns = [
     path("admin/auth/token/", views.AdminLoginView.as_view()),
@@ -12,6 +13,12 @@ urlpatterns = [
     path("admin/teams/<int:pk>/", views.TeamDetailView.as_view()),
     path("admin/users/", views.UserListView.as_view()),
     path("admin/users/<int:pk>/", views.UserDetailView.as_view()),
+    path("admin/users/<int:user_id>/contracts/", contract_views.EmployeeContractArchiveView.as_view()),
+    path("admin/users/<int:user_id>/contracts/<int:contract_id>/", contract_views.EmployeeContractEditView.as_view()),
+    path("admin/users/<int:user_id>/contracts/<int:contract_id>/files/<int:file_id>/preview-url/",
+         contract_views.EmployeeContractFileURLView.as_view(inline=True)),
+    path("admin/users/<int:user_id>/contracts/<int:contract_id>/files/<int:file_id>/download-url/",
+         contract_views.EmployeeContractFileURLView.as_view()),
     path("admin/audit-logs/", views.AuditLogListView.as_view()),
     path("admin/app-operation-logs/", views.AppOperationLogListView.as_view()),
     path("admin/app-operation-logs/<int:pk>/", views.AppOperationLogDetailView.as_view()),

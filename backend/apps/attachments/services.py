@@ -6,6 +6,7 @@ from urllib.parse import quote
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.db import transaction
+from django.db.models import F, Q
 from django.utils import timezone
 from rest_framework.exceptions import APIException, NotFound, ValidationError
 
@@ -15,6 +16,7 @@ from apps.tasks.models import Task, TaskSubmission
 from .models import (
     BusinessAttachment,
     CompanyItemAttachmentLink,
+    EmployeeContractAttachmentLink,
     TaskAttachmentLink,
     TaskSubmissionAttachmentLink,
 )
@@ -32,6 +34,8 @@ MIME_BY_EXTENSION = {
     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 }
 MAX_ATTACHMENTS_PER_GROUP = 10
+MAX_CONTRACT_FILE_BYTES = 10 * 1024 * 1024
+CONTRACT_PREVIEW_TYPES = {"application/pdf", "image/png", "image/jpeg"}
 ASSOCIATIONS = {
     BusinessAttachment.Purpose.COMPANY_ITEM: (CompanyItemAttachmentLink, "item"),
     BusinessAttachment.Purpose.TASK_DEFINITION: (TaskAttachmentLink, "task"),
@@ -63,11 +67,18 @@ def _normalize_filename(value):
     return name[:255]
 
 
-def validate_upload_metadata(original_name, mime_type, size_bytes):
+def upload_size_limit(purpose):
+    limit = settings.BUSINESS_ATTACHMENT_MAX_BYTES
+    return min(limit, MAX_CONTRACT_FILE_BYTES) if purpose == BusinessAttachment.Purpose.EMPLOYEE_CONTRACT else limit
+
+
+def validate_upload_metadata(original_name, mime_type, size_bytes, *, purpose=None):
     name = _normalize_filename(original_name)
-    if size_bytes > settings.BUSINESS_ATTACHMENT_MAX_BYTES:
-        limit_mb = settings.BUSINESS_ATTACHMENT_MAX_BYTES // (1024 * 1024)
-        raise ValidationError({"size_bytes": f"单个附件不能超过 {limit_mb} MiB。"})
+    if purpose == BusinessAttachment.Purpose.EMPLOYEE_CONTRACT and size_bytes <= 0:
+        raise ValidationError({"size_bytes": "合同文件不能为空。"})
+    limit = upload_size_limit(purpose)
+    if size_bytes > limit:
+        raise ValidationError({"size_bytes": f"单个附件不能超过 {limit / (1024 * 1024):g} MiB。"})
     expected_type = MIME_BY_EXTENSION.get(PurePosixPath(name).suffix.lower())
     if expected_type is None or expected_type not in settings.BUSINESS_ATTACHMENT_MIME_TYPES:
         raise ValidationError({"original_name": "仅支持 PDF、PNG、JPEG、TXT、DOC、DOCX、XLS 和 XLSX 文件。"})
@@ -82,6 +93,7 @@ def new_object_key(purpose):
         BusinessAttachment.Purpose.COMPANY_ITEM: "company-items",
         BusinessAttachment.Purpose.TASK_DEFINITION: "task-definitions",
         BusinessAttachment.Purpose.TASK_SUBMISSION: "task-submissions",
+        BusinessAttachment.Purpose.EMPLOYEE_CONTRACT: "employee-contracts",
     }[purpose]
     return f"business-attachments/{prefix}/{uuid.uuid4().hex}"
 
@@ -89,7 +101,10 @@ def new_object_key(purpose):
 def issue_upload_intent(*, actor, purpose, original_name, mime_type, size_bytes):
     if purpose not in BusinessAttachment.Purpose.values:
         raise ValidationError({"purpose": "附件用途无效。"})
-    name, canonical_mime = validate_upload_metadata(original_name, mime_type, size_bytes)
+    name, canonical_mime = validate_upload_metadata(original_name, mime_type, size_bytes, purpose=purpose)
+    headers = {"Content-Type": canonical_mime}
+    if purpose == BusinessAttachment.Purpose.EMPLOYEE_CONTRACT:
+        headers["x-cos-forbid-overwrite"] = "true"
     client = _cos_client()
     now = timezone.now()
     expires_at = now + timedelta(seconds=settings.COS_UPLOAD_URL_TTL_SECONDS)
@@ -110,7 +125,7 @@ def issue_upload_intent(*, actor, purpose, original_name, mime_type, size_bytes)
             Key=attachment.object_key,
             Method="PUT",
             Expired=settings.COS_UPLOAD_URL_TTL_SECONDS,
-            Headers={"Content-Type": canonical_mime},
+            Headers=headers,
         )
     except Exception as exc:
         attachment.status = BusinessAttachment.Status.DELETE_PENDING
@@ -120,7 +135,7 @@ def issue_upload_intent(*, actor, purpose, original_name, mime_type, size_bytes)
     return {
         "attachment_id": attachment.pk,
         "upload_url": upload_url,
-        "headers": {"Content-Type": canonical_mime},
+        "headers": headers,
         "expires_at": expires_at,
     }
 
@@ -139,8 +154,11 @@ def mark_delete_pending(attachment, reason=""):
     attachment.save(update_fields=["status", "last_delete_error"])
 
 
-def confirm_upload(*, attachment_id, actor):
-    attachment = BusinessAttachment.objects.filter(pk=attachment_id, uploader=actor).first()
+def confirm_upload(*, attachment_id, actor, purposes=None):
+    uploads = BusinessAttachment.objects.filter(pk=attachment_id, uploader=actor)
+    if purposes is not None:
+        uploads = uploads.filter(purpose__in=purposes)
+    attachment = uploads.first()
     if attachment is None:
         raise NotFound("附件上传记录不存在。")
     if attachment.status in (BusinessAttachment.Status.READY, BusinessAttachment.Status.LINKED):
@@ -163,7 +181,7 @@ def confirm_upload(*, attachment_id, actor):
     except (TypeError, ValueError):
         actual_size = -1
     actual_mime = str(actual_mime or "").lower().split(";")[0].strip()
-    if actual_size != attachment.size_bytes or actual_size > settings.BUSINESS_ATTACHMENT_MAX_BYTES:
+    if actual_size != attachment.size_bytes or actual_size > upload_size_limit(attachment.purpose):
         mark_delete_pending(attachment, "COS 对象大小与上传申请不一致")
         raise ValidationError({"attachment_id": "上传文件大小校验失败；该文件已进入清理队列。"})
     if actual_mime != attachment.mime_type:
@@ -199,11 +217,12 @@ def attachments_for(parent, purpose):
     return [attachment_metadata(link.attachment) for link in _links_for(parent, purpose)]
 
 
-def _has_any_link(attachment):
+def has_attachment_link(attachment):
     return (
         CompanyItemAttachmentLink.objects.filter(attachment=attachment).exists()
         or TaskAttachmentLink.objects.filter(attachment=attachment).exists()
         or TaskSubmissionAttachmentLink.objects.filter(attachment=attachment).exists()
+        or EmployeeContractAttachmentLink.objects.filter(attachment=attachment).exists()
     )
 
 
@@ -244,7 +263,7 @@ def replace_attachment_set(*, parent, purpose, attachment_ids, actor):
                 or attachment.status != BusinessAttachment.Status.READY
                 or attachment.orphan_expires_at is None
                 or attachment.orphan_expires_at <= now
-                or _has_any_link(attachment)):
+                or has_attachment_link(attachment)):
             raise ValidationError({"attachment_ids": "只能关联本人刚上传且尚未关联的有效附件。"})
 
     before = [attachment_metadata(link.attachment) for link in current_links]
@@ -286,18 +305,21 @@ def linked_attachment(attachment):
         raise NotFound("附件不存在。")
 
 
-def issue_download_url(attachment):
+def issue_download_url(attachment, *, inline=False):
     client = _cos_client()
     expires_at = timezone.now() + timedelta(seconds=settings.COS_DOWNLOAD_URL_TTL_SECONDS)
     encoded_name = quote(attachment.original_name.encode("utf-8"), safe="")
-    disposition = f"attachment; filename=download; filename*=UTF-8''{encoded_name}"
+    disposition = f"{'inline' if inline else 'attachment'}; filename=download; filename*=UTF-8''{encoded_name}"
+    params = {"response-content-disposition": disposition}
+    if attachment.purpose == BusinessAttachment.Purpose.EMPLOYEE_CONTRACT:
+        params.update({"response-cache-control": "no-store", "response-content-type": attachment.mime_type})
     try:
         url = client.get_presigned_url(
             Bucket=settings.COS_BUCKET,
             Key=attachment.object_key,
             Method="GET",
             Expired=settings.COS_DOWNLOAD_URL_TTL_SECONDS,
-            Params={"response-content-disposition": disposition},
+            Params=params,
         )
     except Exception as exc:
         raise COSUnavailable() from exc
@@ -311,20 +333,25 @@ def delete_cos_object(attachment):
 
 def queue_expired_unlinked(now=None):
     now = now or timezone.now()
-    candidates = BusinessAttachment.objects.filter(
+    BusinessAttachment.objects.filter(
         status__in=[BusinessAttachment.Status.PENDING, BusinessAttachment.Status.READY],
         orphan_expires_at__lte=now,
         legacy_source__isnull=True,
-    )
-    for attachment in candidates.iterator():
-        mark_delete_pending(attachment, "未关联附件超过保留时间")
+    ).update(status=BusinessAttachment.Status.DELETE_PENDING, last_delete_error="未关联附件超过保留时间")
     for attachment in BusinessAttachment.objects.filter(status=BusinessAttachment.Status.LINKED).iterator():
-        if not _has_any_link(attachment):
-            mark_delete_pending(attachment, "业务记录已删除")
+        if not has_attachment_link(attachment):
+            BusinessAttachment.objects.filter(pk=attachment.pk, status=BusinessAttachment.Status.LINKED).update(
+                status=BusinessAttachment.Status.DELETE_PENDING, last_delete_error="业务记录已删除",
+            )
 
 
-def process_delete_queue(*, limit=None):
-    queryset = BusinessAttachment.objects.filter(status=BusinessAttachment.Status.DELETE_PENDING).order_by("created_at", "id")
+def process_delete_queue(*, limit=None, attachment_ids=None):
+    # A signed PUT could recreate a removed contract object until it expires.
+    queryset = BusinessAttachment.objects.filter(status=BusinessAttachment.Status.DELETE_PENDING).exclude(
+        Q(purpose=BusinessAttachment.Purpose.EMPLOYEE_CONTRACT, intent_expires_at__gt=timezone.now()),
+    ).order_by("created_at", "id")
+    if attachment_ids is not None:
+        queryset = queryset.filter(pk__in=attachment_ids)
     if limit:
         queryset = queryset[:limit]
     deleted = 0
@@ -333,9 +360,13 @@ def process_delete_queue(*, limit=None):
         try:
             delete_cos_object(attachment)
         except Exception as exc:
-            attachment.delete_attempts += 1
-            attachment.last_delete_error = str(exc)[:500]
-            attachment.save(update_fields=["delete_attempts", "last_delete_error"])
+            if attachment.purpose == BusinessAttachment.Purpose.EMPLOYEE_CONTRACT:
+                reason = "COS 对象删除失败，请重试。"
+            else:
+                reason = str(exc)[:500]
+            BusinessAttachment.objects.filter(pk=attachment.pk).update(
+                delete_attempts=F("delete_attempts") + 1, last_delete_error=reason,
+            )
             failed += 1
             continue
         legacy = attachment.legacy_source

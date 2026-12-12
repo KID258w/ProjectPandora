@@ -2,7 +2,7 @@ from datetime import date
 
 from django.http import HttpResponse
 from django.db import IntegrityError, transaction
-from django.db.models import Q
+from django.db.models import Prefetch, Q
 from django.utils import timezone
 from PIL import Image
 from drf_spectacular.types import OpenApiTypes
@@ -15,7 +15,7 @@ from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
 from rest_framework.views import APIView
 
-from apps.core.api import EnvelopeMixin, EnvelopeSchema, StandardPagination
+from apps.core.api import EnvelopeMixin, EnvelopeSchema, NoStoreMixin, StandardPagination
 from .api_serializers import (
     AdminRefreshSerializer, AdminTokenSerializer, AppOperationLogDetailSerializer,
     AppOperationLogListSerializer, AppPasswordChangeSerializer, AppRefreshSerializer,
@@ -27,21 +27,13 @@ from .api_serializers import (
 from .app_audit import record_app_operation
 from .audit import record_audit
 from .authentication import IsAdministrator, IsBusinessUser, ScopedJWTAuthentication
-from .models import AdminAuditLog, AppOperationAuditLog, Department, Team, User
+from .contract_serializers import AdminEmployeeListSerializer
+from .models import AdminAuditLog, AppOperationAuditLog, Department, EmployeeContract, Team, User
 
 
 class VersionedMixin(EnvelopeMixin):
     schema = EnvelopeSchema()
     authentication_classes = [ScopedJWTAuthentication]
-
-
-class NoStoreMixin:
-    """审计响应含历史业务内容，禁止浏览器和中间层缓存。"""
-
-    def finalize_response(self, request, response, *args, **kwargs):
-        response = super().finalize_response(request, response, *args, **kwargs)
-        response["Cache-Control"] = "no-store"
-        return response
 
 
 def _parse_positive_id(value, field, label):
@@ -180,14 +172,14 @@ class TeamListView(AdminListCreateView):
 
 
 @extend_schema_view(
-    get=extend_schema(tags=["业务账号管理"], summary="业务用户列表", responses=UserSerializer(many=True)),
+    get=extend_schema(tags=["业务账号管理"], summary="业务用户列表", responses=AdminEmployeeListSerializer(many=True)),
     post=extend_schema(tags=["业务账号管理"], summary="录入业务用户", request=BusinessUserCreateSerializer, responses={201: BusinessUserCreateResponseSerializer}),
 )
 class UserListView(AdminListCreateView):
     queryset = User.objects.filter(account_type="business").select_related("department", "team", "manager").order_by("id")
 
     def get_serializer_class(self):
-        return BusinessUserCreateSerializer if self.request.method == "POST" else UserSerializer
+        return BusinessUserCreateSerializer if self.request.method == "POST" else AdminEmployeeListSerializer
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -206,7 +198,11 @@ class UserListView(AdminListCreateView):
             queryset = queryset.filter(team_id=team_id)
         if is_active in ("true", "false"):
             queryset = queryset.filter(is_active=(is_active == "true"))
-        return queryset
+        return queryset.prefetch_related(Prefetch(
+            "employee_contracts", queryset=EmployeeContract.objects.only(
+                "id", "employee_id", "signed_date", "start_date", "end_date",
+            ),
+        ))
 
     def create(self, request, *args, **kwargs):
         try:
