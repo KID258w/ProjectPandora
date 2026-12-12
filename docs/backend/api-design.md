@@ -234,6 +234,18 @@ Issue #1 的账号创建对齐已实现：`POST /api/v1/admin/users/` 使用 `us
 
 登记必填 `signed_date`、`start_date`、`end_date` 和 `main_attachment_id`。日期使用 `YYYY-MM-DD`。可选 `supplement_attachment_ids` 默认空数组。编辑时省略字段保留原值，传入补充文件数组则整体替换，空数组清空。新增文件必须由当前管理员上传、完成校验且尚未关联。每条合同最多一份主合同和九份补充材料，同一文件 ID 不可重复，文件不能为空，单文件不超过 10 MiB。
 
+Web 按以下响应字段接入。字段以统一响应的 `data` 为根，后端实现时需在 Swagger 中确认。
+
+| 响应 | `data` 字段 |
+| --- | --- |
+| 员工合同档案 | `current_contract`（无当前合同时为 `null`）、`pending_contracts`（待生效合同数组）、`history`（历史合同数组）、`expiring_soon`（布尔值，与员工列表摘要同口径） |
+| 合同记录 | `id`、`signed_date`、`start_date`、`end_date`（日期为 `YYYY-MM-DD`）、`main_attachment`（主文件）、`supplement_attachments`（补充文件数组） |
+| 合同文件元数据 | `id`（附件 ID，用于文件授权路径和编辑关联）、`original_name`、`mime_type`、`size_bytes` |
+| 预览与下载授权 | `url`（短时 HTTPS COS 地址） |
+
+上传意图沿用附件响应的 `attachment_id`、`upload_url` 和 `headers`。浏览器用 COS 的 PUT 上传，调用完成确认后再提交合同。预览和下载使用授权地址读取对象，COS CORS 需允许 Web 来源的 GET 和 PUT。
+
+员工合同摘要按 `Asia/Shanghai` 当前自然日和合同开始/结束日期计算，不持久化当前状态或到期红点。结束日当天仍有效；当前合同结束后，续签合同在其开始日期到达时成为当前合同。若下一份续签已经登记，旧合同的 `expiring_soon` 为 `false`。合同文件列表只返回 ID、文件名、类型、大小和用途等元数据；预览及下载单独按次签发地址。
 档案响应包含 `employee_id`、`display_name`、`status`、`expiring_soon`、`current_contract`（可为 `null`）、`pending_contracts` 和 `history`。状态值 `unsigned`、`active`、`expired` 分别表示未签订、有合同、已失效。档案和员工列表均按 `Asia/Shanghai` 自然日计算，开始日和结束日均有效。有效期重叠时优先保持较早开始的合同，同日起始按签订日期及 ID 倒序选择。待生效按开始日期排序，历史按签订日期和 ID 倒序。已登记并能延续当前有效期的续签会关闭旧合同的 14 天提醒。
 
 合同记录在登记（201）、编辑（200）及档案读取中使用同一结构，含 `id`、`employee_id`、三个日期、`created_at`、`updated_at`、`main_attachment`（主文件）和 `supplement_attachments`（补充文件数组）。文件含 `id`（附件 ID，也是地址端点的 `file_id`）、`original_name`、`mime_type`、`size_bytes`、`purpose`、`role`（`main` 或 `supplement`）和 `can_preview`。地址响应含 `url` 和 `expires_at`，默认有效期 5 分钟。合同文件通过专用地址接口授权。上传 PUT 须携带授权响应的全部 `headers`。COS 不可用时返回 503。
