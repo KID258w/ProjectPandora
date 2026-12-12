@@ -80,4 +80,4 @@
 ## Open Questions
 
 - 提前解除登记是否纳入后续版本；本 change 按已确认范围暂不支持。
-- 本 change 尚未关联 GitHub Issue；补 Issue 后将其编号写入任务清单。
+- 对应 [Issue #69](https://github.com/KID258w/ProjectPandora/issues/69)。真实 COS 联调使用隔离测试配置。
