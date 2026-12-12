@@ -28,12 +28,12 @@ class SecondaryAssigneeTests(MidtermTaskFixtures):
         ):
             with self.subTest(secondary=secondary):
                 result = self.create(self.leader, self.worker, 400, secondary_assignee_ids=secondary)
-                self.assertIn("secondary_assignee_ids", result)
+                self.assertIn("assignee_ids", result)
         for creator, primary, invalid in (
             (self.manager, self.other_manager, self.worker),
             (self.worker, self.worker, self.leader),
         ):
-            self.assertIn("secondary_assignee_ids", self.create(
+            self.assertIn("assignee_ids", self.create(
                 creator, primary, 400, secondary_assignee_ids=[invalid.pk],
             ))
         self.assertFalse(Task.objects.exists())
@@ -47,7 +47,7 @@ class SecondaryAssigneeTests(MidtermTaskFixtures):
         self.assertCountEqual(task.secondary_assignees.all(), secondary)
         self.assertCountEqual([row["id"] for row in data["secondary_assignees"]], [user.pk for user in secondary])
         self.assertEqual(self.notification_recipients(task, NOTICE.ASSIGNMENT_RECEIVED),
-                         {self.worker.pk, *[user.pk for user in secondary]})
+                         {self.worker.pk, self.other_worker.pk, self.leader.pk})
         with self.assertRaises(IntegrityError), transaction.atomic():
             TaskSecondaryAssignee.objects.create(task=task, user=self.leader)
 
@@ -88,7 +88,7 @@ class SecondaryAssigneeTests(MidtermTaskFixtures):
         self.request(self.leader, "post", self.route(task, "pin/"), 201)
         self.assertEqual([row["id"] for row in self.results(self.leader, TASKS + "pinned/")], [task.pk])
         self.assertEqual(self.notification_recipients(task, NOTICE.ASSIGNMENT_RECEIVED),
-                         {self.other_manager.pk, self.leader.pk, self.manager.pk})
+                         {self.other_manager.pk, self.leader.pk})
 
     def test_patch_treats_list_as_set_and_reapproves_only_an_actual_change(self):
         worker_two = User.objects.create_user(
@@ -109,7 +109,7 @@ class SecondaryAssigneeTests(MidtermTaskFixtures):
         self.assertCountEqual(task.secondary_assignees.all(), [worker_two, self.leader])
 
         data = self.request(self.leader, "patch", self.route(task), 400, assignee_id=worker_two.pk)
-        self.assertIn("secondary_assignee_ids", data)
+        self.assertIn("assignee_ids", data)
         self.assertTaskState(task, assignee_id=self.worker.pk, approval_status=APPROVED)
 
         self.request(self.leader, "patch", self.route(task), 200, secondary_assignee_ids=[])
@@ -123,11 +123,11 @@ class SecondaryAssigneeTests(MidtermTaskFixtures):
 
         recorded_name = worker_two.display_name
         User.objects.filter(pk=worker_two.pk).update(display_name="变更后的姓名")
-        history = self.results(self.leader, self.route(task, "history/"))[-1]["changes"]["secondary_assignee_ids"]
+        history = self.results(self.leader, self.route(task, "history/"))[-1]["changes"]["assignee_ids"]
         self.assertIn({"id": worker_two.pk, "display_name": recorded_name}, history["before"])
-        self.assertEqual(history["after"], [])
+        self.assertEqual(history["after"], [{"id": self.worker.pk, "display_name": self.worker.display_name}])
         audit = AppOperationAuditLog.objects.filter(actor=self.leader, action="update", object_id=task.pk).first()
-        self.assertEqual(audit.before_data["secondary_assignee_ids"], history["before"])
+        self.assertEqual(audit.before_data["assignee_ids"], history["before"])
 
     def test_founder_remains_approved_and_notifies_only_new_participants_on_edit(self):
         task = Task.objects.get(pk=self.create(self.founder, self.worker, secondary_assignee_ids=[self.leader.pk])["id"])
@@ -144,17 +144,15 @@ class SecondaryAssigneeTests(MidtermTaskFixtures):
         self.request(self.leader, "post", self.route(task, "updates/"), 201, content="协作进展")
         self.assertEqual(task.updates.get().author, self.leader)
         url = self.route(task, "submissions/")
-        self.request(self.leader, "post", url, 403, completion_note="次要负责人不能提交")
-        first = self.request(self.worker, "post", url, 201, completion_note="第一版")
+        first = self.request(self.leader, "post", url, 201, completion_note="第一版")
         self.request(self.founder, "post", self.route(task, f"submissions/{first['id']}/review/"), 200,
                      decision="returned", comment="补充证明")
-        self.request(self.leader, "post", url, 403, completion_note="次要负责人不能重提")
-        second = self.request(self.worker, "post", url, 201, completion_note="第二版")
+        second = self.request(self.leader, "post", url, 201, completion_note="第二版")
         self.request(self.founder, "post", self.route(task, f"submissions/{second['id']}/review/"), 200,
                      decision="accepted")
         self.assertEqual(task.submissions.count(), 2)
         for kind in (NOTICE.SUBMISSION_RETURNED, NOTICE.SUBMISSION_ACCEPTED):
-            self.assertEqual(self.notification_recipients(task, kind), {self.worker.pk})
+            self.assertEqual(self.notification_recipients(task, kind), {self.leader.pk})
 
     def test_cancellation_notifies_other_assignees_and_resolves_assignment_reminders(self):
         cases = (

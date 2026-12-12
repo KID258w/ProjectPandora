@@ -20,6 +20,15 @@ class EnvelopeMixin:
         return response
 
 
+class NoStoreMixin:
+    """Prevent caching responses that carry private records or signed URLs."""
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        response["Cache-Control"] = "no-store"
+        return response
+
+
 class EnvelopeSchema(AutoSchema):
     def _get_response_bodies(self, direction="response"):
         responses = super()._get_response_bodies(direction)

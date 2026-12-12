@@ -22,7 +22,7 @@ ALLOWED_VALUE_FIELDS = {
     Module.PROFILE: frozenset({"display_name", "username"}),
     Module.TASKS: frozenset({
         "title", "description", "required_materials", "association_note",
-        "estimated_start_at", "due_at", "assignee_id", "secondary_assignee_ids", "tag_ids",
+        "estimated_start_at", "due_at", "assignee_id", "assignee_ids", "secondary_assignee_ids", "tag_ids",
         "attachment_ids",
         "approval_status", "completion_status", "lifecycle_status", "decision",
         "approval_round", "cancellation_reason", "content", "comment",
@@ -105,6 +105,8 @@ def _sanitized_values(values, module):
             value = tag_name_snapshots(value)
         elif key == "assignee_id":
             value = user_reference_snapshot(value)
+        elif key == "assignee_ids":
+            value = [user_reference_snapshot(item) for item in value or []]
         cleaned[key] = _json_safe(value)
     return cleaned or None
 

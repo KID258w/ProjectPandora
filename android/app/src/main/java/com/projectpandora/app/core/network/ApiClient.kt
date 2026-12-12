@@ -24,6 +24,12 @@ object ApiClient {
     fun createBusinessApi(tokenStorage: TokenStorage, baseUrl: String = BuildConfig.API_BASE_URL): BusinessApi =
         authenticatedRetrofit(tokenStorage, baseUrl).create(BusinessApi::class.java)
 
+    fun createAiStreamingApi(tokenStorage: TokenStorage, baseUrl: String = BuildConfig.API_BASE_URL): AiStreamingApi =
+        authenticatedRetrofit(tokenStorage, baseUrl).create(AiStreamingApi::class.java)
+
+    fun createAiAttachmentUploadApi(baseUrl: String = BuildConfig.API_BASE_URL): AiAttachmentUploadApi =
+        retrofit(baseUrl, OkHttpClient.Builder().build()).create(AiAttachmentUploadApi::class.java)
+
     private fun authenticatedRetrofit(tokenStorage: TokenStorage, baseUrl: String): Retrofit {
         val refreshApi = retrofit(baseUrl, OkHttpClient.Builder().build()).create(AppTokenRefreshApi::class.java)
         val authenticatedClient = OkHttpClient.Builder()

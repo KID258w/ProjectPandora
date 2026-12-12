@@ -50,6 +50,7 @@ INSTALLED_APPS = [
     "apps.content.apps.ContentConfig",
     "apps.attachments.apps.AttachmentsConfig",
     "apps.push.apps.PushConfig",
+    "apps.ai.apps.AiConfig",
     "apps.home.apps.HomeConfig",
 ]
 
@@ -142,6 +143,50 @@ EMAS_PUSH_ACCESS_KEY_SECRET = os.getenv("EMAS_PUSH_ACCESS_KEY_SECRET", "").strip
 EMAS_PUSH_APP_KEY = os.getenv("EMAS_PUSH_APP_KEY", "").strip()
 EMAS_PUSH_REGION_ID = os.getenv("EMAS_PUSH_REGION_ID", "cn-hangzhou").strip()
 EMAS_PUSH_ENDPOINT = os.getenv("EMAS_PUSH_ENDPOINT", "cloudpush.aliyuncs.com").strip()
+
+# AI 助手（DeepSeek）：密钥只保存在服务端环境变量中，绝不下发给 App 或 Web。
+# DeepSeek 与 OpenAI 的接口兼容，BASE_URL 不要带 /v1，代码内统一拼接 /chat/completions
+# 与 /files 等路径；请求走 httpx/urllib 之外的标准 requests，超时由这里控制。
+DEEPSEEK_API_BASE_URL = os.getenv("DEEPSEEK_API_BASE_URL", "https://api.deepseek.com").strip().rstrip("/")
+DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY", "").strip()
+DEEPSEEK_CHAT_MODEL = os.getenv("DEEPSEEK_CHAT_MODEL", "deepseek-chat").strip()
+DEEPSEEK_TITLE_MODEL = os.getenv("DEEPSEEK_TITLE_MODEL", DEEPSEEK_CHAT_MODEL).strip()
+# 引用 Files API 的文件块时必须使用支持文件的模型（官方文档：deepseek-flash）。
+DEEPSEEK_FILE_MODEL = os.getenv("DEEPSEEK_FILE_MODEL", "deepseek-flash").strip()
+# 文档类附件（PDF/Word/PowerPoint）的上传 purpose：text_recognition 只解析文字，
+# rich_layout_recognition 连图一起交给模型。禁止对文档使用 user_data（官方会返回 400）。
+DEEPSEEK_DOCUMENT_PURPOSE = os.getenv("DEEPSEEK_DOCUMENT_PURPOSE", "text_recognition").strip()
+DEEPSEEK_TIMEOUT_SECONDS = int(os.getenv("DEEPSEEK_TIMEOUT_SECONDS", "120"))
+DEEPSEEK_CONNECT_TIMEOUT_SECONDS = int(os.getenv("DEEPSEEK_CONNECT_TIMEOUT_SECONDS", "10"))
+DEEPSEEK_MAX_RETRIES = int(os.getenv("DEEPSEEK_MAX_RETRIES", "1"))
+# DeepSeek 文件接口的引用会过期（服务商侧约 48 小时），过期后从 COS 原件重新上传。
+# 官方 expires_after[seconds] 允许 3600–2592000（1 小时–30 天）；不传则永久保留，故必须显式传。
+DEEPSEEK_FILE_TTL_SECONDS = min(2592000, max(3600, int(os.getenv("DEEPSEEK_FILE_TTL_SECONDS", str(48 * 3600)))))
+
+# AI 对话与附件限制（服务端为准，客户端校验只是提前提示）。
+AI_CONSENT_POLICY_VERSION = os.getenv("AI_CONSENT_POLICY_VERSION", "1.0").strip()
+AI_MESSAGE_MAX_CHARS = int(os.getenv("AI_MESSAGE_MAX_CHARS", "8000"))
+AI_ATTACHMENTS_PER_MESSAGE = int(os.getenv("AI_ATTACHMENTS_PER_MESSAGE", "5"))
+AI_ATTACHMENT_MAX_BYTES = int(os.getenv("AI_ATTACHMENT_MAX_BYTES", str(20 * 1024 * 1024)))
+AI_ATTACHMENT_MIME_TYPES = [
+    item.strip().lower()
+    for item in os.getenv(
+        "AI_ATTACHMENT_MIME_TYPES",
+        "application/pdf,image/png,image/jpeg,image/gif,image/webp,text/plain,"
+        "application/msword,"
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document,"
+        "application/vnd.ms-excel,"
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,"
+        "application/vnd.ms-powerpoint,"
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ).split(",")
+    if item.strip()
+]
+AI_ATTACHMENT_ORPHAN_TTL_HOURS = int(os.getenv("AI_ATTACHMENT_ORPHAN_TTL_HOURS", "24"))
+# 上下文预算：只重放当前对话的历史，按条数与字符数双重裁剪，超限时明确提示而不是静默丢弃。
+AI_CONTEXT_MAX_MESSAGES = int(os.getenv("AI_CONTEXT_MAX_MESSAGES", "40"))
+AI_CONTEXT_MAX_CHARS = int(os.getenv("AI_CONTEXT_MAX_CHARS", "24000"))
+AI_TITLE_MAX_CHARS = int(os.getenv("AI_TITLE_MAX_CHARS", "30"))
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 CORS_ALLOWED_ORIGINS = [
@@ -178,6 +223,7 @@ SPECTACULAR_SETTINGS = {
     "ENUM_NAME_OVERRIDES": {
         "AdminAuditModuleEnum": "apps.accounts.models.AdminAuditLog.Module",
         "AdminAuditResultEnum": "apps.accounts.models.AdminAuditLog.Result",
+        "EmployeeContractStatusEnum": "apps.accounts.contracts.CONTRACT_STATUS_CHOICES",
         "AppOperationAuditModuleEnum": "apps.accounts.models.AppOperationAuditLog.Module",
         "AppOperationAuditResultEnum": "apps.accounts.models.AppOperationAuditLog.Result",
     },

@@ -1,7 +1,7 @@
 package com.projectpandora.app.navigation
 
-import android.app.Activity
 import android.net.Uri
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Scaffold
@@ -19,6 +19,7 @@ import androidx.navigation.compose.*
 import com.projectpandora.app.BuildConfig
 import com.projectpandora.app.core.network.ApiClient
 import com.projectpandora.app.feature.account.*
+import com.projectpandora.app.feature.ai.ApiAiAssistantRepository
 import com.projectpandora.app.feature.ai.AiMapScreen
 import com.projectpandora.app.feature.home.HomeScreen
 import com.projectpandora.app.feature.logs.LogsScreen
@@ -52,12 +53,20 @@ fun PandoraApp(
     accountRepository: AccountRepository? = null,
     openNotificationsRequestId: Int = 0,
 ) {
-    val activity = LocalContext.current as? Activity
+    val activity = LocalActivity.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val context = LocalContext.current.applicationContext
     val tokenStorage = remember(context) { AndroidTokenStorage(context) }
     val preferences = remember(context) { AccountPreferences(context) }
     val businessApi = remember(tokenStorage) { ApiClient.createBusinessApi(tokenStorage) }
+    val aiAssistantRepository = remember(tokenStorage, businessApi, context) {
+        ApiAiAssistantRepository(
+            businessApi = businessApi,
+            streamingApi = ApiClient.createAiStreamingApi(tokenStorage),
+            uploadApi = ApiClient.createAiAttachmentUploadApi(),
+            contentResolver = context.contentResolver,
+        )
+    }
     val repository = remember(accountRepository, tokenStorage) {
         accountRepository ?: ApiAccountRepository(ApiClient.createAppAccountApi(tokenStorage), tokenStorage)
     }
@@ -235,7 +244,7 @@ fun PandoraApp(
                         )
                     }
                 }
-                composable(MainTab.AI_MAP.route) { AiMapScreen() }
+                composable(MainTab.AI_MAP.route) { AiMapScreen(aiAssistantRepository) }
                 composable(MainTab.PROFILE.route) {
                     user?.let {
                         ProfileScreen(it, { nav.navigate(AccountRoute.INFO) }, { nav.navigate(AccountRoute.NOTIFICATIONS) },

@@ -109,12 +109,37 @@ class User(AbstractUser):
         ]
 
 
+class EmployeeContract(models.Model):
+    employee = models.ForeignKey(User, on_delete=models.PROTECT, related_name="employee_contracts")
+    signed_date = models.DateField()
+    start_date = models.DateField()
+    end_date = models.DateField()
+    created_by = models.ForeignKey(User, on_delete=models.PROTECT, related_name="created_employee_contracts")
+    updated_by = models.ForeignKey(User, on_delete=models.PROTECT, related_name="updated_employee_contracts")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-signed_date", "-id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(start_date__lte=models.F("end_date")),
+                name="employee_contract_valid_dates",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["employee", "start_date"], name="employee_contract_start"),
+            models.Index(fields=["employee", "end_date"], name="employee_contract_end"),
+        ]
+
+
 class AdminAuditLog(models.Model):
     class Module(models.TextChoices):
         USERS = "users", "用户"
         DEPARTMENTS = "departments", "部门"
         TEAMS = "teams", "团队"
         COMPANY_ITEMS = "company_items", "公司重要事项"
+        EMPLOYEE_CONTRACTS = "employee_contracts", "员工合同"
 
     class Result(models.TextChoices):
         SUCCESS = "success", "成功"
