@@ -224,15 +224,21 @@ Issue #1 的账号创建对齐已实现：`POST /api/v1/admin/users/` 使用 `us
 
 | 功能 | 方法与路径 | 用途 / 主要权限 |
 |---|---|---|
+| 员工录入可选初始合同 | `POST /api/v1/admin/users/`（扩展请求） | 未提供 `initial_contract` 时按现有流程创建员工；提供时将初始合同与员工账号一并保存 |
 | 员工列表合同提醒 | `GET /api/v1/admin/users/`（扩展响应） | 每名员工返回 `contract_summary.expiring_soon`，供员工行显示 14 天红点；三种合同状态在抽屉档案响应中返回 |
 | 员工合同档案 | `GET /api/v1/admin/users/{user_id}/contracts/` | 返回该员工的当前合同、待生效续签、历史记录及文件元数据；不返回 COS 地址 |
 | 登记合同或续签 | `POST /api/v1/admin/users/{user_id}/contracts/` | 建立新合同记录并关联已完成上传的主文件、补充文件 |
 | 编辑合同记录 | `PATCH /api/v1/admin/users/{user_id}/contracts/{contract_id}/` | 修改日期和文件关联；员工归属只读；不提供合同记录删除接口 |
 | 合同文件上传授权 | `POST /api/v1/admin/attachments/upload-intents/`、`POST /api/v1/admin/attachments/{attachment_id}/complete/` | 复用现有私有 COS 上传流程，新增 `purpose=employee_contract`；完成上传后才可关联合同 |
+| 合同主文件 OCR | `POST /api/v1/admin/attachments/{attachment_id}/employee-contract-recognition/`（建议路径） | 仅管理员可调用，检查附件用途及完成状态；尽力识别六项表单字段，不能返回 OCR 原文 |
 | 合同文件预览地址 | `GET /api/v1/admin/users/{user_id}/contracts/{contract_id}/files/{file_id}/preview-url/` | 重新校验管理员及合同文件关联；仅 PDF、PNG、JPEG 返回短时内联预览地址 |
 | 合同文件下载地址 | `GET /api/v1/admin/users/{user_id}/contracts/{contract_id}/files/{file_id}/download-url/` | 重新校验管理员及合同文件关联，返回短时附件下载地址 |
 
 登记请求包含 `signed_date`、`start_date`、`end_date`、`main_attachment_id` 和 `supplement_attachment_ids`。编辑请求仅提交需变更字段；若提交 `supplement_attachment_ids`，它表示保存后的完整补充文件集合。接口校验员工为业务账号、日期有效、上传文件已完成且用途为 `employee_contract`，总文件数不超过 10（含主合同），单文件不超过 10 MiB，并沿用现有扩展名白名单。超限或文件状态/归属不符时拒绝保存。
+
+员工创建请求可选携带 `initial_contract`，其结构与合同登记字段一致：`signed_date`、`start_date`、`end_date`、`main_attachment_id`、`supplement_attachment_ids`。省略该对象时保留现有账号创建行为；提供时，后端在同一数据库事务中创建员工、首份合同、文件关联和合同审计。任何账号、合同、附件关联或审计校验失败时，事务回滚，不留下部分创建的员工或合同。上传完成的未关联对象沿用孤立附件清理机制。
+
+OCR 请求仅接受已完成 COS 校验且用途为 `employee_contract` 的附件 ID。创建员工时，响应中的 `recognized_fields` 可包含 `display_name`、`id_number`、`username`、`signed_date`、`start_date`、`end_date`，未识别项为 `null`；前端将结果填入可编辑表单。续约或编辑时请求还传入 `employee_id`，响应返回三个合同日期和 `identity_mismatch_fields` 字段名数组，不向前端额外暴露员工完整身份资料。OCR 不持久化原始识别全文；服务不可用或字段缺失不构成保存合同的阻断条件，后端仍对最终提交数据执行现有格式、唯一性及合同字段校验。OCR 服务提供方和各允许文件格式的识别覆盖范围待实现前选定。
 
 员工合同摘要按 `Asia/Shanghai` 当前自然日和合同开始/结束日期计算，不持久化当前状态或到期红点。结束日当天仍有效；当前合同结束后，续签合同在其开始日期到达时成为当前合同。若下一份续签已经登记，旧合同的 `expiring_soon` 为 `false`。合同文件列表只返回 ID、文件名、类型、大小和用途等元数据；预览及下载单独按次签发地址。
 

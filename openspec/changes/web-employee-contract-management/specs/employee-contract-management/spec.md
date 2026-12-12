@@ -7,7 +7,7 @@
 ## ADDED Requirements
 
 ### Requirement: Web administrators can open an employee contract archive
-The system MUST allow every authenticated Web administrator to open and manage a contract archive for an existing business employee. The archive MUST be independent from employee account creation and MUST NOT be exposed through Android APIs.
+The system MUST allow every authenticated Web administrator to open and manage a contract archive for an existing business employee. Contract records MUST remain separate from employee account fields, although an initial contract may be created in the same employee registration flow. The archive MUST NOT be exposed through Android APIs.
 
 #### Scenario: Open an employee archive with no contract records
 - **WHEN** an administrator selects the employee row's 「合同」 action
@@ -16,6 +16,47 @@ The system MUST allow every authenticated Web administrator to open and manage a
 #### Scenario: Restrict contract archives to Web administrators
 - **WHEN** an unauthenticated request or Android business account requests contract data or a contract file URL
 - **THEN** the backend rejects the request without returning contract data or a COS address
+
+### Requirement: Employee creation may optionally include an initial contract
+The Web employee creation form MUST allow an administrator to create a business account with or without an initial contract. Omitting a contract MUST preserve the existing employee creation flow. When an initial contract is included, the system MUST save the employee account, contract record, file associations, and corresponding audit entries as one database transaction after all required uploads are verified.
+
+#### Scenario: Create an employee without a contract
+- **WHEN** an administrator submits a valid employee form without contract files or contract dates
+- **THEN** the system creates the employee account using the existing flow and the employee archive has no contract record
+
+#### Scenario: Create an employee with an initial contract
+- **WHEN** an administrator submits a valid employee form with required contract dates and completed, verified main and optional supplemental files
+- **THEN** the system creates the employee account, initial contract, file associations, and audit entries together
+
+#### Scenario: Reject an invalid initial contract without a partial account
+- **WHEN** an initial contract fails required-field, file-association, or COS verification checks
+- **THEN** the system does not create a partial employee account or usable contract record and reports an error that allows correction or retry
+
+### Requirement: Main contract files provide best-effort OCR assistance
+After a main contract file is selected or replaced, the Web workflow MUST attempt to recognize the employee name, national ID number, phone number, signed date, start date, and end date. Recognized fields MUST be filled into the relevant form and remain editable. Missing fields MUST remain available for manual entry; OCR failure or inaccurate recognition MUST NOT block saving valid user-entered data. Supplemental files MUST NOT trigger contract OCR.
+
+#### Scenario: Fill recognized values during employee creation
+- **WHEN** OCR recognizes one or more employee fields or contract dates for the selected main contract
+- **THEN** the employee and contract form fields are populated with those values and the administrator can edit them before submission
+
+#### Scenario: Continue when OCR misses fields or fails
+- **WHEN** OCR does not recognize a field or the OCR service is unavailable
+- **THEN** the administrator can manually enter or correct required values and continue without an OCR success requirement
+
+#### Scenario: Warn when an existing employee's identity differs
+- **WHEN** OCR on a new main contract for an existing employee detects a different name, national ID number, or phone number
+- **THEN** the Web interface shows a non-blocking warning identifying the mismatched field names and MUST NOT modify the employee profile
+
+### Requirement: Supported files can be previewed before final submission
+The Web forms for employee creation, contract registration, renewal, and editing MUST allow selected PDF, PNG, and JPEG files to be previewed before the final submission. Other permitted file types MUST show their file metadata and remain downloadable after they are archived. Pre-submit previews MUST use the selected local file and MUST NOT expose a public or persistent COS URL.
+
+#### Scenario: Preview a supported file before saving
+- **WHEN** an administrator selects a PDF, PNG, or JPEG contract file in one of the supported forms
+- **THEN** the administrator can open and close an inline preview before saving the employee or contract
+
+#### Scenario: Show metadata for a file without inline preview
+- **WHEN** an administrator selects an allowed TXT, DOC, DOCX, XLS, or XLSX file
+- **THEN** the form displays its filename and size, and the file is available for download after successful archival
 
 ### Requirement: Contract records preserve signed documents and renewal history
 Each contract record MUST contain its employee, signed date, start date, end date, one required main contract file, and zero or more supplemental files. A renewal MUST create a new record and MUST preserve earlier contract records and their files. The archive MUST show the current contract first, pending renewals next, then historical records in descending signed-date order.
@@ -113,3 +154,7 @@ The system MUST record successful contract registration, renewal, and edits in t
 #### Scenario: Record a contract edit
 - **WHEN** an administrator successfully changes a contract's dates or file associations
 - **THEN** the operation log records the before-and-after metadata without storing the file contents or access URL
+
+#### Scenario: Audit an initial contract created with an employee
+- **WHEN** an administrator creates an employee account with an initial contract
+- **THEN** the employee creation and contract registration are audited without storing OCR source text, full identity numbers, file contents, or signed URLs
