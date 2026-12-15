@@ -21,7 +21,7 @@
 | 10 | `ai-treehole-support` | **暂缓提案：** 私密、非临床的情绪倾诉与梳理 | 当前一期不实施；恢复时重新评审 | `06-ai-map-and-assistant.md` |
 | 11 | `app-operation-audit` | 独立记录员工 App 成功登录和成功写操作；Web 管理员只读核查允许保留的修改前后值；覆盖任务、日志评论/回复/本人删评等操作 | 失败或只读操作审计、一键恢复、常规业务任务/日志浏览、敏感凭据留存 | `05-web-admin-console.md`、`03-daily-log-module.md` |
 | 12 | `business-file-attachments` | 私有 COS 附件服务；Web 事件纪、App 任务定义和成果提交支持多文件；分配业务归属、详情展示及按权限签发短时下载地址 | 日志、个人每日事项、进展动态附件；公开对象、在线预览/编辑；Web 管理员读取任务附件 | `01-task-creation-and-acceptance.md`、`02-home-four-panels.md`、`05-web-admin-console.md` |
-| 13 | `web-employee-contract-management` | Web 管理员按员工维护合同档案；员工录入时可选归档首份合同；主文件 OCR 尽力识别六项信息并允许修正，身份不符时提醒；支持提交前 PDF/图片预览、续签历史、状态、14 天红点和私有 COS 文件访问 | Android 合同功能、电子签署、薪资和完整人事管理；OCR 服务选型和提前解除登记规则待确认 | `05-web-admin-console.md`、`10-employee-contract-management.md` |
+| 13 | `web-employee-contract-management` | Web 管理员按员工维护合同档案；员工录入时始终展示整体选填的首份合同区，留空仍可创建员工；主文件选择后以 multipart 直传后端进行 DeepSeek OCR 与模型字段抽取，不创建 COS 对象/附件记录，文件仅在最终提交时上传 COS；识别结果允许修正，身份不符时提醒；支持提交前 PDF/图片预览、续签历史、四种状态、14 天红点和私有 COS 文件访问 | Android 合同功能、电子签署、薪资和完整人事管理；甲方对 DeepSeek 外部数据处理及服务商侧留存确认、提前解除登记规则待确认 | `05-web-admin-console.md`、`10-employee-contract-management.md` |
 
 所有 change 的逐条场景、设计决策和可执行清单以各自目录内的 `proposal.md`、`specs/<capability>/spec.md`、`design.md`、`tasks.md` 为准。本总览用于导航，不取代它们。
 
@@ -96,6 +96,7 @@ openspec validate "task-dispatch-and-acceptance" --strict
 ## 4. 当前需要继续关注的未决事项
 
 - DeepSeek 服务商侧对话/文件数据保留与删除规则、调用限制和超时重试策略。
+- 员工合同 OCR 采用同步、有界超时以适配当前 Gunicorn 请求时限；合同文件和识别文本会发送给 DeepSeek，上线前仍须确认甲方授权及服务商侧数据处理/留存规则。
 - AI 对话标题生成参数、消息上下文窗口管理与附件清理策略。
 - 附件功能的生产 COS 环境变量、服务器旧附件迁移结果和 Web/Android 实机联调；业务自然日时区等实现阶段约束仍需在相关 change 中确认。
 

@@ -13,6 +13,7 @@ urlpatterns = [
     path("admin/teams/<int:pk>/", views.TeamDetailView.as_view()),
     path("admin/users/", views.UserListView.as_view()),
     path("admin/users/<int:pk>/", views.UserDetailView.as_view()),
+    path("admin/employee-contract-recognition/", contract_views.EmployeeContractRecognitionView.as_view()),
     path("admin/users/<int:user_id>/contracts/", contract_views.EmployeeContractArchiveView.as_view()),
     path("admin/users/<int:user_id>/contracts/<int:contract_id>/", contract_views.EmployeeContractEditView.as_view()),
     path("admin/users/<int:user_id>/contracts/<int:contract_id>/files/<int:file_id>/preview-url/",

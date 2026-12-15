@@ -7,6 +7,8 @@
 """
 import json
 import logging
+import time
+from io import BytesIO
 
 import requests
 from django.conf import settings
@@ -122,6 +124,98 @@ def upload_file(*, filename, content, mime_type="application/octet-stream"):
         raise DeepSeekUnavailable("AI 文件处理返回异常。") from exc
     expires_at = payload.get("expires_at")
     return {"id": str(file_id), "expires_at": expires_at, "purpose": purpose}
+
+
+def recognize_document_text(*, filename, content, mime_type, timeout_seconds):
+    """Call the standalone OCR API and return its page-oriented JSON result.
+
+    This intentionally does not use Files API: the caller sends the selected
+    multipart upload directly for recognition and handles the transient text
+    in memory.
+    """
+    _ensure_configured()
+    timeout_seconds = max(1, float(timeout_seconds))
+    connect_timeout = min(float(settings.DEEPSEEK_CONNECT_TIMEOUT_SECONDS), timeout_seconds / 3)
+    # Keep each streamed read short so repeated OCR keep-alive newlines cannot
+    # extend the total request indefinitely past the monotonic deadline.
+    read_timeout = min(5, max(1, timeout_seconds - connect_timeout))
+    deadline = time.monotonic() + timeout_seconds
+    response = None
+    try:
+        response = requests.post(
+            _url("/v1/tools/ocr"),
+            headers=_headers(),
+            data={"purpose": "text_recognition"},
+            files={"file": (filename, BytesIO(content), mime_type)},
+            stream=True,
+            timeout=(connect_timeout, read_timeout),
+        )
+        if response.status_code >= 400:
+            logger.warning("DeepSeek OCR failed with HTTP status %s", response.status_code)
+            raise DeepSeekUnavailable("合同文字识别暂时不可用，请手工填写或稍后重试。")
+
+        response_body = bytearray()
+        max_response_bytes = settings.DEEPSEEK_CONTRACT_MAX_TEXT_CHARS * 6 + 1_000_000
+        for chunk in response.iter_content(chunk_size=1024):
+            if time.monotonic() > deadline:
+                raise DeepSeekUnavailable("合同文字识别超时，请手工填写或稍后重试。")
+            if chunk:
+                response_body.extend(chunk)
+                if len(response_body) > max_response_bytes:
+                    raise DeepSeekUnavailable("合同识别结果超出处理范围，请手工填写或稍后重试。")
+        if time.monotonic() > deadline:
+            raise DeepSeekUnavailable("合同文字识别超时，请手工填写或稍后重试。")
+        payload = json.loads(response_body.decode("utf-8"))
+    except DeepSeekUnavailable:
+        raise
+    except (requests.RequestException, UnicodeDecodeError, ValueError, TypeError) as exc:
+        raise DeepSeekUnavailable("合同文字识别暂时不可用，请手工填写或稍后重试。") from exc
+    finally:
+        if response is not None:
+            response.close()
+
+    if not isinstance(payload, dict) or "error" in payload:
+        raise DeepSeekUnavailable("合同文字识别暂时不可用，请手工填写或稍后重试。")
+    return payload
+
+
+def complete_json_chat(messages, *, model, max_tokens=512, timeout_seconds=15):
+    """Request a JSON-mode completion for a bounded, explicit extraction task."""
+    _ensure_configured()
+    timeout_seconds = max(1, float(timeout_seconds))
+    connect_timeout = min(float(settings.DEEPSEEK_CONNECT_TIMEOUT_SECONDS), timeout_seconds / 3)
+    read_timeout = max(1, timeout_seconds - connect_timeout)
+    payload = {
+        "model": model,
+        "messages": messages,
+        "stream": False,
+        "max_tokens": max_tokens,
+        "temperature": 0,
+        "response_format": {"type": "json_object"},
+    }
+    try:
+        response = requests.post(
+            _url("/chat/completions"),
+            headers=_headers({"Content-Type": "application/json"}),
+            json=payload,
+            timeout=(connect_timeout, read_timeout),
+        )
+    except requests.RequestException as exc:
+        raise DeepSeekUnavailable("合同字段抽取暂时不可用，请手工填写或稍后重试。") from exc
+    try:
+        if response.status_code >= 400:
+            logger.warning("DeepSeek contract field extraction failed with HTTP status %s", response.status_code)
+            raise DeepSeekUnavailable("合同字段抽取暂时不可用，请手工填写或稍后重试。")
+        try:
+            result = response.json()
+            content = result["choices"][0]["message"]["content"]
+        except (ValueError, KeyError, IndexError, TypeError) as exc:
+            raise DeepSeekUnavailable("合同字段抽取返回内容异常，请手工填写或稍后重试。") from exc
+    finally:
+        response.close()
+    if not isinstance(content, str) or not content.strip():
+        raise DeepSeekUnavailable("合同字段抽取未返回有效内容，请手工填写或稍后重试。")
+    return content.strip()
 
 
 def delete_file(file_id):

@@ -12,11 +12,18 @@ const mimeByExtension = {
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
 }
 export const CONTRACT_FILE_ACCEPT = Object.keys(mimeByExtension).map((extension) => `.${extension}`).join(',')
+const OCR_EXTENSIONS = new Set(['pdf', 'png', 'jpg', 'jpeg', 'doc', 'docx'])
 
 export function contractFileMime(file) {
   const dot = file.name.lastIndexOf('.')
   const extension = dot < 0 ? '' : file.name.slice(dot + 1).toLowerCase()
   return Object.hasOwn(mimeByExtension, extension) ? mimeByExtension[extension] : null
+}
+
+export function supportsContractOcrFile(file) {
+  const dot = file?.name?.lastIndexOf('.') ?? -1
+  const extension = dot < 0 ? '' : file.name.slice(dot + 1).toLowerCase()
+  return OCR_EXTENSIONS.has(extension) && Boolean(contractFileMime(file))
 }
 
 export function contractFileError(file) {
@@ -27,7 +34,15 @@ export function contractFileError(file) {
 }
 
 export function canPreviewContractFile(file) {
-  return ['application/pdf', 'image/png', 'image/jpeg'].includes(file.mime_type)
+  if (!file) return false
+  const mimeType = file?.mime_type || (file?.file ? contractFileMime(file.file) : contractFileMime(file))
+  return ['application/pdf', 'image/png', 'image/jpeg'].includes(mimeType)
+}
+
+export function contractFileSizeLabel(file) {
+  const size = file?.size_bytes ?? file?.file?.size ?? file?.size
+  if (!Number.isFinite(size) || size <= 0) return ''
+  return `${(size / 1024 / 1024).toFixed(2)} MiB`
 }
 
 export function readContractArchive(data) {
@@ -45,7 +60,8 @@ export function readContractArchive(data) {
 
 export function contractArchiveStatus(archive) {
   if (archive.current) return { label: '有合同', type: 'success' }
-  if (archive.pending.length || archive.history.length) return { label: '已失效', type: 'warning' }
+  if (archive.pending.length) return { label: '待生效', type: 'primary' }
+  if (archive.history.length) return { label: '已失效', type: 'warning' }
   return { label: '未签订', type: 'info' }
 }
 
@@ -82,22 +98,138 @@ export function requireContractFileUrl(value) {
 }
 
 // A file entry has an existing attachment id, or a local file awaiting verification.
-export async function uploadContractFile(entry, { createIntent, putFile, complete }) {
+function isRetryableUploadConfirmationError(error) {
+  const status = error?.response?.status
+  if (typeof status === 'number') return status === 408 || status === 429 || status >= 500
+  return Boolean(error?.isAxiosError || error?.code)
+}
+
+export async function uploadContractFile(entry, { createIntent, putFile, complete, onStage, pollConfirmation = false }) {
   if (entry.attachmentId != null) return entry.attachmentId
-  const { file } = entry
-  const intent = await createIntent({
-    purpose: 'employee_contract',
-    original_name: file.name,
-    mime_type: contractFileMime(file),
-    size_bytes: file.size,
-  })
-  if (!Number.isInteger(intent?.attachment_id) || intent.attachment_id < 1) {
-    throw new Error('没有获得有效的文件上传授权。')
+  if (entry.uploadPromise) return entry.uploadPromise
+  entry.uploadPromise = (async () => {
+    const confirmPending = async (attachmentId) => {
+      try {
+        await complete(attachmentId)
+      } catch (error) {
+        if (!isRetryableUploadConfirmationError(error)) delete entry.pendingAttachmentId
+        throw error
+      }
+      entry.attachmentId = attachmentId
+      delete entry.pendingAttachmentId
+      return entry.attachmentId
+    }
+    if (entry.pendingAttachmentId != null) {
+      onStage?.('confirming')
+      return confirmPending(entry.pendingAttachmentId)
+    }
+    const { file } = entry
+    onStage?.('preparing')
+    const intent = await createIntent({
+      purpose: 'employee_contract',
+      original_name: file.name,
+      mime_type: contractFileMime(file),
+      size_bytes: file.size,
+    })
+    if (!Number.isInteger(intent?.attachment_id) || intent.attachment_id < 1) {
+      throw new Error('没有获得有效的文件上传授权。')
+    }
+    const uploadUrl = requireContractFileUrl(intent.upload_url)
+    entry.pendingAttachmentId = intent.attachment_id
+    const uploadController = new AbortController()
+    let putSettled = false
+    let putFailed = false
+    onStage?.('uploading')
+    const putPromise = Promise.resolve().then(() => putFile(uploadUrl, file, intent.headers, () => {
+      onStage?.('confirming')
+    }, uploadController.signal)).then((result) => {
+      putSettled = true
+      return result
+    }, (error) => {
+      putSettled = true
+      putFailed = true
+      throw error
+    })
+
+    if (pollConfirmation) {
+      const confirmationPoll = (async () => {
+        const deadline = Date.now() + 45000
+        let pauseMs = 1000
+        await new Promise((resolve) => setTimeout(resolve, 750))
+        while (!putSettled && Date.now() < deadline) {
+          onStage?.('confirming')
+          try {
+            await complete(intent.attachment_id)
+            return { type: 'confirmed' }
+          } catch (error) {
+            if (!isRetryableUploadConfirmationError(error)) return { type: 'error', error }
+          }
+          if (putSettled) break
+          await new Promise((resolve) => setTimeout(resolve, pauseMs))
+          pauseMs = Math.min(pauseMs + 1000, 4000)
+        }
+        return { type: 'stopped' }
+      })()
+
+      try {
+        const outcome = await Promise.race([
+          putPromise.then(() => ({ type: 'uploaded' })),
+          confirmationPoll,
+        ])
+        if (outcome.type === 'error') {
+          uploadController.abort()
+          throw outcome.error
+        }
+        if (outcome.type === 'confirmed') {
+          uploadController.abort()
+          entry.attachmentId = intent.attachment_id
+          delete entry.pendingAttachmentId
+          return entry.attachmentId
+        }
+        if (outcome.type === 'stopped' && !putSettled) {
+          uploadController.abort()
+          throw new Error('等待 COS 确认超时，请重试。')
+        }
+      } catch (error) {
+        if (!putFailed) {
+          if (!isRetryableUploadConfirmationError(error)) delete entry.pendingAttachmentId
+          throw error
+        }
+        onStage?.('confirming')
+        try {
+          await complete(intent.attachment_id)
+          entry.attachmentId = intent.attachment_id
+          delete entry.pendingAttachmentId
+          return entry.attachmentId
+        } catch (confirmError) {
+          delete entry.pendingAttachmentId
+          throw confirmError
+        }
+      }
+    } else {
+      try {
+        await putPromise
+      } catch {
+        onStage?.('confirming')
+        try {
+          await complete(intent.attachment_id)
+          entry.attachmentId = intent.attachment_id
+          delete entry.pendingAttachmentId
+          return entry.attachmentId
+        } catch (confirmError) {
+          delete entry.pendingAttachmentId
+          throw confirmError
+        }
+      }
+    }
+    onStage?.('confirming')
+    return confirmPending(intent.attachment_id)
+  })()
+  try {
+    return await entry.uploadPromise
+  } finally {
+    delete entry.uploadPromise
   }
-  await putFile(requireContractFileUrl(intent.upload_url), file, intent.headers)
-  await complete(intent.attachment_id)
-  entry.attachmentId = intent.attachment_id
-  return entry.attachmentId
 }
 
 export async function saveContractDraft(draft, upload, persist) {

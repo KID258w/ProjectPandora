@@ -1,3 +1,4 @@
+import time
 import uuid
 from datetime import timedelta
 from pathlib import PurePosixPath
@@ -49,9 +50,9 @@ class COSUnavailable(APIException):
     default_code = "cos_unavailable"
 
 
-def _cos_client():
+def _cos_client(*, timeout_seconds=None, retry=3):
     try:
-        return get_cos_client()
+        return get_cos_client(timeout_seconds=timeout_seconds, retry=retry)
     except ImproperlyConfigured as exc:
         raise COSUnavailable("服务器尚未完成 COS 配置。") from exc
     except Exception as exc:
@@ -169,7 +170,10 @@ def confirm_upload(*, attachment_id, actor, purposes=None):
         mark_delete_pending(attachment, "上传地址已过期")
         raise ValidationError("上传地址已过期，请重新选择文件。")
 
-    client = _cos_client()
+    client = _cos_client(
+        timeout_seconds=settings.BUSINESS_ATTACHMENT_COS_TIMEOUT_SECONDS,
+        retry=0,
+    )
     try:
         head = client.head_object(Bucket=settings.COS_BUCKET, Key=attachment.object_key)
     except Exception as exc:
@@ -206,6 +210,46 @@ def attachment_metadata(attachment):
         "mime_type": attachment.mime_type,
         "size_bytes": attachment.size_bytes,
     }
+
+
+def read_attachment_content(attachment, *, timeout_seconds=None, cos_timeout_seconds=None):
+    """Read a bounded private COS object into memory for a transient server task."""
+    client_timeout = cos_timeout_seconds if cos_timeout_seconds is not None else timeout_seconds
+    client = _cos_client(timeout_seconds=client_timeout)
+    limit = upload_size_limit(attachment.purpose)
+    deadline = time.monotonic() + timeout_seconds if timeout_seconds is not None else None
+    stream = None
+    try:
+        response = client.get_object(Bucket=settings.COS_BUCKET, Key=attachment.object_key)
+        body = response.get("Body")
+        stream = body.get_raw_stream() if hasattr(body, "get_raw_stream") else body
+        if stream is None:
+            raise ValueError("COS response did not include an object body")
+        content = bytearray()
+        while len(content) <= limit:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError("COS object read exceeded its deadline")
+            chunk = stream.read(min(64 * 1024, limit + 1 - len(content)))
+            if not chunk:
+                break
+            content.extend(chunk)
+        if deadline is not None and time.monotonic() > deadline:
+            raise TimeoutError("COS object read exceeded its deadline")
+        content = bytes(content)
+    except Exception as exc:
+        raise COSUnavailable("暂时无法读取合同文件，请稍后重试。") from exc
+    finally:
+        close = getattr(stream, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                pass
+    if not content:
+        raise ValidationError("合同文件内容为空，请重新上传。")
+    if len(content) > limit:
+        raise ValidationError("合同文件超过允许大小，请重新上传。")
+    return content
 
 
 def _links_for(parent, purpose):

@@ -18,7 +18,7 @@ test('编辑只发送变更字段，移除所有补充文件时发送空数组',
   })
 })
 
-test('档案区分三种状态，按签订日期倒序展示历史，使用服务端的提醒', () => {
+test('档案区分四种状态，按签订日期倒序展示历史，使用服务端的提醒', () => {
   const empty = { current_contract: null, pending_contracts: [], history: [], expiring_soon: false }
   assert.equal(contractArchiveStatus(readContractArchive(empty)).label, '未签订')
   const archive = readContractArchive({
@@ -26,9 +26,12 @@ test('档案区分三种状态，按签订日期倒序展示历史，使用服�
     pending_contracts: [{ id: 4 }],
     history: [{ id: 1, signed_date: '2020-01-01' }, { id: 2, signed_date: '2024-01-01' }],
   })
-  assert.equal(contractArchiveStatus(archive).label, '已失效')
+  assert.equal(contractArchiveStatus(archive).label, '待生效')
   assert.deepEqual(archive.pending, [{ id: 4 }])
   assert.deepEqual(archive.history.map(({ id }) => id), [2, 1])
+  assert.equal(contractArchiveStatus(readContractArchive({
+    ...empty, history: [{ id: 1, signed_date: '2020-01-01' }],
+  })).label, '已失效')
   assert.equal(contractArchiveStatus(readContractArchive({
     ...empty, current_contract: { id: 4 }, expiring_soon: true,
   })).label, '有合同')

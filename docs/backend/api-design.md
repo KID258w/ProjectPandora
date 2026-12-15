@@ -229,23 +229,32 @@ Issue #1 的账号创建对齐已实现：`POST /api/v1/admin/users/` 使用 `us
 | 登记合同或续签 | `POST /api/v1/admin/users/{user_id}/contracts/` | 建立新合同记录并关联已完成上传的主文件、补充文件 |
 | 编辑合同记录 | `PATCH /api/v1/admin/users/{user_id}/contracts/{contract_id}/` | 修改日期和文件关联；员工归属只读；不提供合同记录删除接口 |
 | 合同文件上传授权 | `POST /api/v1/admin/attachments/upload-intents/`、`POST /api/v1/admin/attachments/{attachment_id}/complete/` | 复用现有私有 COS 上传流程，新增 `purpose=employee_contract`；完成上传后才可关联合同 |
+| 合同主文件识别 | `POST /api/v1/admin/employee-contract-recognition/` | `multipart/form-data` 上传 `file`，可选 `employee_id`；后端直接识别本次请求文件，不访问 COS、不创建附件记录 |
 | 合同文件预览地址 | `GET /api/v1/admin/users/{user_id}/contracts/{contract_id}/files/{file_id}/preview-url/` | 重新校验管理员及合同文件关联；仅 PDF、PNG、JPEG 返回短时内联预览地址 |
 | 合同文件下载地址 | `GET /api/v1/admin/users/{user_id}/contracts/{contract_id}/files/{file_id}/download-url/` | 重新校验管理员及合同文件关联，返回短时附件下载地址 |
 
 登记请求包含 `signed_date`、`start_date`、`end_date`、`main_attachment_id` 和 `supplement_attachment_ids`。编辑请求仅提交需变更字段；若提交 `supplement_attachment_ids`，它表示保存后的完整补充文件集合。接口校验员工为业务账号、日期有效、上传文件已完成且用途为 `employee_contract`，总文件数不超过 10（含主合同），单文件不超过 10 MiB，并沿用现有扩展名白名单。超限或文件状态/归属不符时拒绝保存。
 
-员工合同摘要按 `Asia/Shanghai` 当前自然日和合同开始/结束日期计算，不持久化当前状态或到期红点。结束日当天仍有效；当前合同结束后，续签合同在其开始日期到达时成为当前合同。若下一份续签已经登记，旧合同的 `expiring_soon` 为 `false`。合同文件列表只返回 ID、文件名、类型、大小和用途等元数据；预览及下载单独按次签发地址。
-档案响应包含 `employee_id`、`display_name`、`status`、`expiring_soon`、`current_contract`（可为 `null`）、`pending_contracts` 和 `history`。状态值 `unsigned`、`active`、`expired` 分别表示未签订、有合同、已失效。档案和员工列表均按 `Asia/Shanghai` 自然日计算，开始日和结束日均有效。有效期重叠时优先保持较早开始的合同，同日起始按签订日期及 ID 倒序选择。待生效按开始日期排序，历史按签订日期和 ID 倒序。已登记并能延续当前有效期的续签会关闭旧合同的 14 天提醒。
+员工合同摘要按 `Asia/Shanghai` 当前自然日和合同开始/结束日期计算，不持久化当前状态或到期红点。结束日当天仍有效；当前合同结束后，续签合同在其开始日期到达时成为当前合同。只有已登记且结束日期晚于当前合同结束日期的后续合同，才会关闭旧合同的 `expiring_soon` 提醒。合同文件列表只返回 ID、文件名、类型、大小和用途等元数据；预览及下载单独按次签发地址。
+档案响应包含 `employee_id`、`display_name`、`status`、`expiring_soon`、`current_contract`（可为 `null`）、`pending_contracts` 和 `history`。状态值 `unsigned`、`active`、`pending_effective`、`expired` 分别表示未签订、有合同、待生效、已失效；状态优先级为当前有效合同、未来开始的合同、已有历史、无记录。当前合同和未来合同都为空但有历史记录时为 `expired`；存在未来合同且无当前有效合同时为 `pending_effective`。档案和员工列表均按 `Asia/Shanghai` 自然日计算，开始日和结束日均有效。有效期重叠时优先保持较早开始的合同，同日起始按签订日期及 ID 倒序选择。待生效按开始日期排序，历史按签订日期和 ID 倒序。
 
 合同记录在登记（201）、编辑（200）及档案读取中使用同一结构，含 `id`、`employee_id`、三个日期、`created_at`、`updated_at`、`main_attachment`（主文件）和 `supplement_attachments`（补充文件数组）。文件含 `id`（附件 ID，也是地址端点的 `file_id`）、`original_name`、`mime_type`、`size_bytes`、`purpose`、`role`（`main` 或 `supplement`）和 `can_preview`。地址响应含 `url` 和 `expires_at`，默认有效期 5 分钟。合同文件通过专用地址接口授权。上传 PUT 须携带授权响应的全部 `headers`。COS 不可用时返回 503。
 
 创建、续签和编辑与 `AdminAuditLog` 同事务提交，模块为 `employee_contracts`，动作分别为 `create`、`renew` 和 `edit`。新记录若延续已有更早开始的合同则归为续签。审计保留操作者、员工 ID、日期和文件元数据。文件替换先提交新关联，再删除旧 COS 对象。删除失败由附件清理命令重试。若旧文件的上传地址仍有效，清理等到上传地址过期再删除。
 
-### 后续需求：员工录入合同与 OCR（尚未实现）
+### 2.4 员工录入首份合同与 OCR
 
-员工录入请求计划可选携带 `initial_contract`，其结构与合同登记字段一致：`signed_date`、`start_date`、`end_date`、`main_attachment_id` 和 `supplement_attachment_ids`。省略该对象时保留现有员工创建行为；提供时，员工、首份合同、文件关联和审计需在同一数据库事务中提交。校验或审计失败时整个事务回滚。
+`POST /api/v1/admin/users/` 可选接受 `initial_contract`，包含 `signed_date`、`start_date`、`end_date`、`main_attachment_id` 和 `supplement_attachment_ids`。省略该字段时沿用原员工创建行为；提供时，员工、首份合同、文件关联及管理员审计在同一数据库事务中提交，失败则全部回滚。
 
-合同主文件识别接口拟采用 `POST /api/v1/admin/attachments/{attachment_id}/employee-contract-recognition/`；最终路径待实现前确认。接口仅接受已经完成 COS 校验且用途为 `employee_contract` 的附件。员工创建场景返回可选 `recognized_fields`，包含 `display_name`、`id_number`、`username`、`signed_date`、`start_date` 和 `end_date`，未识别项可为空；现有员工场景返回合同日期及 `identity_mismatch_fields` 字段名数组，不向前端额外暴露员工完整身份资料。OCR 不保存原始识别全文；服务失败或字段缺失不得阻止人工录入，最终数据仍由现有业务校验把关。
+合同主文件识别接口为 `POST /api/v1/admin/employee-contract-recognition/`，使用 `multipart/form-data`，必填 `file`，续约或编辑时可附加 `employee_id`，员工首次录入时不传。Web 在选择受支持的主文件后直接将本地文件发给该接口；后端校验管理员、文件大小、扩展名和 MIME 类型。识别请求不创建 `BusinessAttachment` 记录、不访问 COS；补充材料不触发识别。识别支持 PDF、PNG、JPEG、DOC、DOCX；其他允许归档的格式由管理员手工填写。
+
+Pandora 后端直接使用本次 multipart 请求中的主合同文件调用 DeepSeek OCR API `POST https://api.deepseek.com/v1/tools/ocr`（`multipart/form-data`，`purpose=text_recognition`）取得逐页文本，再将必要文本传给 DeepSeek 对话模型，以固定提示词和 JSON 输出模式抽取字段。支持识别格式为 PDF、PNG、JPEG、DOC、DOCX；TXT、XLS、XLSX 可上传归档，但不调用 OCR。Pandora 不经 DeepSeek Files API 保存合同文件；识别阶段也不创建 COS 对象或业务附件记录。
+
+员工首次录入返回 `recognized_fields` 中的 `display_name`、`id_number`、`username`、`signed_date`、`start_date` 和 `end_date`；缺失或歧义字段为 `null`，日期使用 `YYYY-MM-DD`。续约或编辑响应中的身份字段均为 `null`，只返回识别到的三个合同日期和 `identity_mismatch_fields` 字段名数组，不额外暴露员工身份资料或识别到的身份值。后端校验 JSON 结构和日期后才返回结果。
+
+DeepSeek 调用采用有界超时：OCR 预算最多 24 秒（流式读取最长等待 5 秒），模型抽取预算最多 15 秒；multipart 文件最大 10 MiB，Django 请求体上限为 12 MiB 以容纳表单开销，线上反向代理也必须允许至少 12 MiB 请求体。OCR 页数最多 100 页，发送给模型的文本最多 100,000 字符。请求体传输和处理仍受 Web/代理/Gunicorn 请求时限约束。超时、服务失败或识别异常返回错误，由 Web 保留人工填写入口。设置项有默认值；一般无需为此功能修改现有 `backend/.env`。需要调整时可设置 `DEEPSEEK_CONTRACT_MODEL`、`DEEPSEEK_CONTRACT_OCR_TIMEOUT_SECONDS`、`DEEPSEEK_CONTRACT_MODEL_TIMEOUT_SECONDS`、`DEEPSEEK_CONTRACT_MAX_PAGES` 和 `DEEPSEEK_CONTRACT_MAX_TEXT_CHARS`；后端对可调值设置上限。文件只在最终提交合同表单时走现有 COS 上传意向和完成校验流程。
+
+不保存或记录逐页 OCR 文本、完整提示词、模型原始响应或完整身份字段。合同原件和识别文本包含员工个人信息，会发往 DeepSeek 处理；上线前须确认甲方认可该外部处理方式并核实服务商侧数据留存规则。DeepSeek API Key 仍只由后端环境读取。
 
 ## 3. Android 业务端 API
 

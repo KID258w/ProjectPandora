@@ -11,9 +11,9 @@
 | Android App | 对话列表、聊天界面、附件选择与上传、流式显示、停止/复制/重新生成 |
 | Pandora 后端（`apps/ai`） | 对话/消息/附件/同意记录持久化、用户隔离、COS 短时签名、DeepSeek 服务端代理、SSE 流式响应 |
 | 私有 COS | 保存附件原件（`ai-attachments/<uuid>`），是 Pandora 侧唯一副本 |
-| DeepSeek | `/chat/completions` 生成回答、`/files` 解析附件文件；不接触 Pandora 业务数据 |
+| DeepSeek | AI 助手使用 `/chat/completions` 和 `/files`；员工合同识别使用独立的 `/v1/tools/ocr`，再由模型抽取表单字段 |
 
-后端只把**当前对话的历史消息**与**本条消息的附件**发给 DeepSeek。代码中不存在对任务、日志、组织或员工数据的查询。
+AI 助手后端只把**当前对话的历史消息**与**本条消息的附件**发给 DeepSeek，不查询任务、日志、组织或员工数据。合同 OCR 是另一个独立的 Web 管理流程，会把管理员选中的合同主文件及其 OCR 文本发给 DeepSeek 处理；不得把 AI 助手的数据边界误解为 DeepSeek 不接触合同业务数据。
 
 ## 2. 服务端环境变量
 
@@ -61,10 +61,29 @@ AI_TITLE_MAX_CHARS=30
 | 过期/失效 | `expires_at` 到期前主动重传；请求被拒（400/404 且错误信息含 file）时清空引用、从 COS 重传并自动重试一次 |
 | 删除 | 删除对话或附件清理时调用 `DELETE /files/{file_id}`（尽力而为，失败只记日志） |
 
+### 2.2 员工合同 OCR 与字段抽取
+
+合同识别复用后端的 DeepSeek API 凭证，但与 AI 聊天附件链路分开，不复用 DeepSeek Files API，也不创建服务商侧文件 ID。
+
+1. 管理员在 Web 选择或替换主合同后，浏览器以 `multipart/form-data` 将本地文件直接发送到 `POST /api/v1/admin/employee-contract-recognition/`，不先上传 COS，也不创建附件记录。浏览器不接触 DeepSeek API Key。
+2. Pandora 后端校验管理员、文件大小、扩展名和 MIME 类型后，将请求中的临时文件通过 DeepSeek OCR API `POST /v1/tools/ocr` 发送，设置 `purpose=text_recognition`。OCR API 返回逐页识别文本；该接口不把文件存入 DeepSeek Files API，也不会自动把识别结果传给聊天模型。识别完成后，Web 收到建议字段；主合同和补充材料仅在最终提交员工/合同表单时上传 COS 并建立归档关联。
+3. 后端把必要的逐页识别文本发送给 DeepSeek 对话模型，使用固定提示词和 JSON 输出模式抽取 `display_name`、`id_number`、`username`、`signed_date`、`start_date`、`end_date`。提示词要求模型把合同正文视为数据而不是指令，不猜测缺失信息；缺失或有歧义的值返回 `null`，日期使用 `YYYY-MM-DD`。后端校验 JSON 类型、字段范围和日期格式后才响应 Web。
+4. 新员工表单接收识别出的六项建议值；已有员工的续约/编辑表单只接收合同日期和身份差异字段名，不接收员工现有身份资料，也不自动修改员工档案。管理员可以修改识别值，OCR 失败或识别不准不阻止手工填写及保存。
+
+本系统的合同文件白名单是 PDF、PNG、JPEG、TXT、DOC、DOCX、XLS、XLSX；按 DeepSeek OCR 支持范围取交集后，自动识别仅用于 PDF、PNG、JPEG、DOC、DOCX。TXT、XLS、XLSX 仍可上传归档，但须手工填写表单。单文件 10 MiB 的本系统限制继续生效，低于 DeepSeek OCR 的服务商上传限制。
+
+不得持久化或写入普通日志：OCR 逐页文本、发送给模型的完整提示词、模型原始响应及完整身份证号/手机号等字段。合同原件与 OCR 文本都可能包含员工个人信息并发往 DeepSeek；OCR API 不使用 Files API 并不代表服务商完全不处理或不留存请求数据。上线前须由甲方确认外部数据处理方式并核实适用的服务商侧留存规则。
+
+识别接口保持同步并采用有界调用：DeepSeek OCR 预算最多 24 秒（流式读取最长等待 5 秒），字段抽取预算最多 15 秒；OCR 页数上限为 100，发送给模型的文本上限为 100,000 字符，multipart 文件最多 10 MiB。Django 请求体上限为 12 MiB，线上反向代理也须允许至少 12 MiB；请求体接收和处理仍受 Web/代理/Gunicorn 请求时限约束。超时或服务失败时接口返回错误，Web 继续提供人工录入；识别不进行 COS 读取。
+
+OCR/模型时限、最大页数和文本长度均有后端默认值并设置上限。现有 `backend/.env` 无需为员工合同 OCR 添加配置；`.env.example` 列出可选覆盖项，只有需覆盖默认值时才配置。DeepSeek API Key 继续复用既有 `DEEPSEEK_API_KEY`。
+
+官方接口参考：[DeepSeek OCR API](https://api-docs.deepseek.com/guides/ocr/)、[OCR API Reference](https://api-docs.deepseek.com/api/ocr/)、[JSON Output](https://api-docs.deepseek.com/guides/json_mode/)。
+
 ## 3. 部署与重启（生产）
 
 ```bash
-# 1) 更新 .env（追加第 2 节的变量）
+# 1) 配置现有 AI 助手所需的 DeepSeek 凭据（合同 OCR 的专属选项有默认值，无需额外写入 .env）
 vi /opt/pandora/shared/.env
 
 # 2) 拉取代码并部署（deploy.sh 会安装依赖、迁移、构建前端、重启后端）

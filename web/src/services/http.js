@@ -18,6 +18,13 @@ http.interceptors.request.use((config) => {
   if (accessToken) {
     config.headers.Authorization = `Bearer ${accessToken}`
   }
+  if (typeof FormData !== 'undefined' && config.data instanceof FormData) {
+    if (typeof config.headers.delete === 'function') config.headers.delete('Content-Type')
+    else {
+      delete config.headers['Content-Type']
+      delete config.headers['content-type']
+    }
+  }
   return config
 })
 
@@ -99,6 +106,12 @@ export const adminApi = {
   user: (id) => http.get(`/admin/users/${id}/`),
   updateUser: (id, data) => http.patch(`/admin/users/${id}/`, data),
   createUser: (data) => http.post('/admin/users/', data),
+  recognizeEmployeeContract: (file, employeeId) => {
+    const data = new FormData()
+    data.append('file', file, file.name)
+    if (employeeId != null) data.append('employee_id', String(employeeId))
+    return http.post('/admin/employee-contract-recognition/', data, { timeout: 58000 })
+  },
   employeeContracts: (userId) => http.get(`/admin/users/${userId}/contracts/`),
   createEmployeeContract: (userId, data) => http.post(`/admin/users/${userId}/contracts/`, data),
   updateEmployeeContract: (userId, contractId, data) => http.patch(`/admin/users/${userId}/contracts/${contractId}/`, data),
@@ -117,7 +130,7 @@ export const adminApi = {
   createCompanyItem: (data) => http.post('/admin/company-items/', data),
   updateCompanyItem: (id, data) => http.patch(`/admin/company-items/${id}/`, data),
   createAttachmentUploadIntent: (data) => http.post('/admin/attachments/upload-intents/', data),
-  completeAttachmentUpload: (id) => http.post(`/admin/attachments/${id}/complete/`),
+  completeAttachmentUpload: (id) => http.post(`/admin/attachments/${id}/complete/`, null, { timeout: 12000 }),
   attachmentDownloadUrl: (id) => http.get(`/admin/attachments/${id}/download-url/`),
   publishCompanyItem: (id, data = {}) => http.post(`/admin/company-items/${id}/publish/`, data),
   offlineCompanyItem: (id, data = {}) => http.post(`/admin/company-items/${id}/offline/`, data),

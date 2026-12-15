@@ -486,6 +486,24 @@ class BusinessUserCreateResponseSerializer(UserSerializer):
         fields = UserSerializer.Meta.fields + ["initial_password"]
 
 
+class InitialEmployeeContractInputSerializer(StrictInputMixin, serializers.Serializer):
+    signed_date = serializers.DateField()
+    start_date = serializers.DateField()
+    end_date = serializers.DateField()
+    main_attachment_id = serializers.IntegerField(min_value=1)
+    supplement_attachment_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1), required=False, max_length=9,
+    )
+
+    def validate(self, attrs):
+        if attrs["start_date"] > attrs["end_date"]:
+            raise serializers.ValidationError({"end_date": "结束日期不得早于开始日期。"})
+        attachment_ids = [attrs["main_attachment_id"], *attrs.get("supplement_attachment_ids", [])]
+        if len(set(attachment_ids)) != len(attachment_ids):
+            raise serializers.ValidationError({"supplement_attachment_ids": "合同文件不能重复。"})
+        return attrs
+
+
 class BusinessUserCreateSerializer(StrictInputMixin, EmployeeProfileFieldsMixin, serializers.ModelSerializer):
     username = serializers.CharField(max_length=11, min_length=11)
     id_number = serializers.CharField(write_only=True, max_length=18, min_length=18)
@@ -493,10 +511,11 @@ class BusinessUserCreateSerializer(StrictInputMixin, EmployeeProfileFieldsMixin,
     business_role = serializers.ChoiceField(choices=User.Role.choices)
     department_id = serializers.PrimaryKeyRelatedField(source="department", queryset=Department.objects.filter(is_active=True), required=False, allow_null=True)
     team_id = serializers.PrimaryKeyRelatedField(source="team", queryset=Team.objects.filter(is_active=True), required=False, allow_null=True)
+    initial_contract = InitialEmployeeContractInputSerializer(required=False, write_only=True)
 
     class Meta:
         model = User
-        fields = ["username", "id_number", "display_name", "business_role", "department_id", "team_id"]
+        fields = ["username", "id_number", "display_name", "business_role", "department_id", "team_id", "initial_contract"]
         validators = []
 
     def validate(self, attrs):
@@ -509,6 +528,7 @@ class BusinessUserCreateSerializer(StrictInputMixin, EmployeeProfileFieldsMixin,
         return attrs
 
     def create(self, validated_data):
+        initial_contract = validated_data.pop("initial_contract", None)
         self.initial_password = token_urlsafe(12)
         user = User.objects.create_user(
             account_type=User.AccountType.BUSINESS,
@@ -517,6 +537,14 @@ class BusinessUserCreateSerializer(StrictInputMixin, EmployeeProfileFieldsMixin,
             **validated_data,
         )
         maintain_manager_links(user)
+        if initial_contract is not None:
+            from .contracts import save_contract
+
+            save_contract(
+                user_id=user.pk,
+                actor=self.context["request"].user,
+                values=initial_contract,
+            )
         return user
 
 

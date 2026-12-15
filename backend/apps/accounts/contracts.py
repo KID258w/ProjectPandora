@@ -20,8 +20,9 @@ CONTRACT_PURPOSE = BusinessAttachment.Purpose.EMPLOYEE_CONTRACT
 DATE_FIELDS = ("signed_date", "start_date", "end_date")
 UNSIGNED = "unsigned"
 ACTIVE = "active"
+PENDING_EFFECTIVE = "pending_effective"
 EXPIRED = "expired"
-CONTRACT_STATUS_CHOICES = (UNSIGNED, ACTIVE, EXPIRED)
+CONTRACT_STATUS_CHOICES = (UNSIGNED, ACTIVE, PENDING_EFFECTIVE, EXPIRED)
 
 
 def contract_timeline(records, today):
@@ -48,7 +49,9 @@ def contract_timeline(records, today):
         current and (current.end_date - today).days <= 14
         and not any(record.end_date > current.end_date for record in pending)
     )
-    status = ACTIVE if current else (EXPIRED if history else UNSIGNED)
+    status = ACTIVE if current else (
+        PENDING_EFFECTIVE if pending else (EXPIRED if history else UNSIGNED)
+    )
     return {"status": status, "expiring_soon": expiring}, current, pending, past
 
 

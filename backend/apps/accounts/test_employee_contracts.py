@@ -99,7 +99,8 @@ class EmployeeContractTests(APITestCase):
         self.assertFalse(archive["expiring_soon"])
         self.assertEqual([row["id"] for row in archive["pending_contracts"]], [renewal["id"]])
         archive = self.archive("2026-12-16")
-        self.assertEqual((archive["status"], archive["expiring_soon"], archive["current_contract"]), ("expired", False, None))
+        self.assertEqual((archive["status"], archive["expiring_soon"], archive["current_contract"]),
+                         ("pending_effective", False, None))
         archive = self.archive("2026-12-18")
         self.assertEqual(archive["current_contract"]["id"], renewal["id"])
         self.assertTrue(archive["expiring_soon"])

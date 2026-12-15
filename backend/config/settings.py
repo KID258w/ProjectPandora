@@ -117,6 +117,11 @@ BUSINESS_ATTACHMENT_MAX_BYTES = int(os.getenv(
     "BUSINESS_ATTACHMENT_MAX_BYTES",
     os.getenv("COMPANY_ITEM_ATTACHMENT_MAX_BYTES", str(10 * 1024 * 1024)),
 ))
+# Allow a 10 MiB contract file plus multipart boundaries and form fields.
+DATA_UPLOAD_MAX_MEMORY_SIZE = 12 * 1024 * 1024
+BUSINESS_ATTACHMENT_COS_TIMEOUT_SECONDS = min(
+    5, max(1, int(os.getenv("BUSINESS_ATTACHMENT_COS_TIMEOUT_SECONDS", "5"))),
+)
 BUSINESS_ATTACHMENT_MIME_TYPES = [
     item.strip().lower()
     for item in os.getenv(
@@ -159,6 +164,21 @@ DEEPSEEK_DOCUMENT_PURPOSE = os.getenv("DEEPSEEK_DOCUMENT_PURPOSE", "text_recogni
 DEEPSEEK_TIMEOUT_SECONDS = int(os.getenv("DEEPSEEK_TIMEOUT_SECONDS", "120"))
 DEEPSEEK_CONNECT_TIMEOUT_SECONDS = int(os.getenv("DEEPSEEK_CONNECT_TIMEOUT_SECONDS", "10"))
 DEEPSEEK_MAX_RETRIES = int(os.getenv("DEEPSEEK_MAX_RETRIES", "1"))
+# Contract recognition is synchronous and best-effort. OCR (24s including
+# streamed reads) and model extraction (15s) have bounded processing time.
+# Multipart body receipt is subject to the request server/proxy timeout.
+# Failures fall back to manual entry. The model defaults to the existing chat model.
+DEEPSEEK_CONTRACT_MODEL = os.getenv("DEEPSEEK_CONTRACT_MODEL", DEEPSEEK_CHAT_MODEL).strip()
+DEEPSEEK_CONTRACT_OCR_TIMEOUT_SECONDS = min(
+    24, max(1, int(os.getenv("DEEPSEEK_CONTRACT_OCR_TIMEOUT_SECONDS", "24"))),
+)
+DEEPSEEK_CONTRACT_MODEL_TIMEOUT_SECONDS = min(
+    15, max(1, int(os.getenv("DEEPSEEK_CONTRACT_MODEL_TIMEOUT_SECONDS", "15"))),
+)
+DEEPSEEK_CONTRACT_MAX_PAGES = min(100, max(1, int(os.getenv("DEEPSEEK_CONTRACT_MAX_PAGES", "100"))))
+DEEPSEEK_CONTRACT_MAX_TEXT_CHARS = min(
+    100000, max(1000, int(os.getenv("DEEPSEEK_CONTRACT_MAX_TEXT_CHARS", "100000"))),
+)
 # DeepSeek 文件接口的引用会过期（服务商侧约 48 小时），过期后从 COS 原件重新上传。
 # 官方 expires_after[seconds] 允许 3600–2592000（1 小时–30 天）；不传则永久保留，故必须显式传。
 DEEPSEEK_FILE_TTL_SECONDS = min(2592000, max(3600, int(os.getenv("DEEPSEEK_FILE_TTL_SECONDS", str(48 * 3600)))))

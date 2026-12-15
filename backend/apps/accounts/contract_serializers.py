@@ -65,3 +65,24 @@ class ContractInputSerializer(StrictInputMixin, serializers.Serializer):
     supplement_attachment_ids = serializers.ListField(
         child=serializers.IntegerField(min_value=1), required=False, max_length=9,
     )
+
+
+class ContractRecognitionRequestSerializer(StrictInputMixin, serializers.Serializer):
+    file = serializers.FileField(write_only=True)
+    employee_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+
+
+class ContractRecognizedFieldsSerializer(serializers.Serializer):
+    display_name = serializers.CharField(allow_null=True)
+    id_number = serializers.CharField(allow_null=True)
+    username = serializers.CharField(allow_null=True)
+    signed_date = serializers.DateField(allow_null=True)
+    start_date = serializers.DateField(allow_null=True)
+    end_date = serializers.DateField(allow_null=True)
+
+
+class ContractRecognitionResponseSerializer(serializers.Serializer):
+    recognized_fields = ContractRecognizedFieldsSerializer()
+    identity_mismatch_fields = serializers.ListField(
+        child=serializers.ChoiceField(choices=["display_name", "id_number", "username"]),
+    )

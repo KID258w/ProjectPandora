@@ -1,12 +1,14 @@
 <script setup>
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, h, onBeforeUnmount, ref, watch } from 'vue'
 import axios from 'axios'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import EmployeeContractCard from './EmployeeContractCard.vue'
+import ContractLocalPreview from './ContractLocalPreview.vue'
 import { adminApi, getApiErrorMessage, unwrapResponse } from '../services/http'
 import {
   CONTRACT_FILE_ACCEPT, MAX_SUPPLEMENT_FILES, changedContractFields, contractArchiveStatus, contractDraftErrors,
-  contractFileError, readContractArchive, requireContractFileUrl, saveContractDraft, uploadContractFile,
+  contractFileError, contractFileSizeLabel, readContractArchive, requireContractFileUrl, saveContractDraft,
+  supportsContractOcrFile, uploadContractFile,
 } from '../services/employeeContracts'
 
 const props = defineProps({ employee: { type: Object, required: true } })
@@ -17,16 +19,24 @@ const archive = ref(null)
 const loading = ref(false)
 const loadError = ref('')
 const draft = ref(null)
+const mainFileInput = ref(null)
+const supplementsFileInput = ref(null)
 const formErrors = ref({})
 const selectionError = ref('')
 const saveError = ref('')
 const saving = ref(false)
 const fileBusy = ref(false)
+const recognitionMessage = ref('')
+const recognizingContract = ref(false)
 const fileFailure = ref(null)
 const preview = ref(null)
+const localPreviewFile = ref(null)
+const localPreviewVisible = ref(false)
 let archiveRequest = 0
 let fileRequest = 0
+let recognitionRequest = 0
 let active = true
+let editedDateVersions = { signed_date: 0, start_date: 0, end_date: 0 }
 
 const status = computed(() => archive.value && contractArchiveStatus(archive.value))
 const registerLabel = computed(() => {
@@ -69,9 +79,12 @@ watch(visible, (open) => {
   }
   archiveRequest += 1
   fileRequest += 1
+  recognitionRequest += 1
   archive.value = null
   closePreview()
   fileFailure.value = null
+  recognitionMessage.value = ''
+  recognizingContract.value = false
   fileBusy.value = false
   draft.value = null
 }, { immediate: true })
@@ -80,6 +93,7 @@ onBeforeUnmount(() => {
   active = false
   archiveRequest += 1
   fileRequest += 1
+  recognitionRequest += 1
   closePreview()
 })
 
@@ -93,7 +107,7 @@ function closeDrawer(done) {
 }
 
 function savedFile(file) {
-  return { attachmentId: file.id, name: file.original_name }
+  return { attachmentId: file.id, name: file.original_name, size_bytes: file.size_bytes }
 }
 
 function openEditor(title, contract) {
@@ -101,6 +115,8 @@ function openEditor(title, contract) {
   selectionError.value = ''
   saveError.value = ''
   fileFailure.value = null
+  recognitionMessage.value = ''
+  recognizingContract.value = false
   draft.value = {
     original: contract ?? null,
     title,
@@ -109,6 +125,97 @@ function openEditor(title, contract) {
     end_date: contract?.end_date ?? '',
     main: contract ? savedFile(contract.main_attachment) : null,
     supplements: contract ? contract.supplement_attachments.map(savedFile) : [],
+  }
+  editedDateVersions = { signed_date: 0, start_date: 0, end_date: 0 }
+}
+
+function markDateEdited(field) {
+  editedDateVersions[field] += 1
+  delete formErrors.value[field]
+}
+
+function openLocalPreview(entry) {
+  if (!entry?.file) return
+  localPreviewFile.value = entry.file
+  localPreviewVisible.value = true
+}
+
+function showIdentityMismatchWarning(mismatches) {
+  const message = h('div', { class: 'company-item-action company-item-action--identity' }, [
+    h('div', { class: 'company-item-action__heading' }, [
+      h('span', { class: 'company-item-action__icon', 'aria-hidden': 'true' }, '!'),
+      h('div', { class: 'company-item-action__heading-copy' }, [
+        h('p', { class: 'company-item-action__eyebrow' }, '合同资料核对'),
+        h('h2', { class: 'company-item-action__title' }, '员工信息不一致'),
+      ]),
+    ]),
+    h('p', { class: 'company-item-action__description' }, '合同识别出的员工资料与当前档案不一致，请核对合同信息。'),
+    h('div', { class: 'company-item-action__item' }, [
+      h('span', '差异字段'),
+      h('strong', mismatches.join('、')),
+    ]),
+    h('div', { class: 'company-item-action__note' }, [
+      h('span', { 'aria-hidden': 'true' }, 'i'),
+      h('p', '系统不会修改员工档案。确认后仍可继续保存合同。'),
+    ]),
+  ])
+
+  return ElMessageBox.alert(message, '员工信息不一致', {
+    customClass: 'company-item-action-dialog company-item-action-dialog--identity',
+    modalClass: 'operation-feedback-mask',
+    confirmButtonText: '我知道了',
+    confirmButtonClass: 'company-item-action__confirm',
+    showClose: false,
+    closeOnClickModal: false,
+    closeOnPressEscape: true,
+    lockScroll: true,
+    center: false,
+  }).catch(() => undefined)
+}
+
+function uploadEntry(entry) {
+  return uploadContractFile(entry, {
+    createIntent: async (payload) => unwrapResponse(await adminApi.createAttachmentUploadIntent(payload)),
+    putFile: (url, file, headers) => axios.put(url, file, {
+      headers, timeout: 120000, withCredentials: false,
+    }).catch(() => { throw new Error(`文件「${file.name}」上传失败，请重试。`) }),
+    complete: (id) => adminApi.completeAttachmentUpload(id),
+  })
+}
+
+async function recognizeMainFile(entry) {
+  const request = ++recognitionRequest
+  const versions = { ...editedDateVersions }
+  if (!supportsContractOcrFile(entry.file)) {
+    recognizingContract.value = false
+    recognitionMessage.value = '此文件格式不支持自动识别，请手动填写合同日期。'
+    return
+  }
+  recognizingContract.value = true
+  recognitionMessage.value = '正在发送主合同到后端识别，请核对自动填写的日期。'
+  try {
+    const response = unwrapResponse(await adminApi.recognizeEmployeeContract(entry.file, props.employee.id))
+    // Vue proxies entries stored in reactive state; the request counter is the reliable stale-response check.
+    if (request !== recognitionRequest || !visible.value) return
+    const fields = response?.recognized_fields || {}
+    for (const field of Object.keys(editedDateVersions)) {
+      if (editedDateVersions[field] === versions[field] && fields[field]) {
+        draft.value[field] = fields[field]
+        delete formErrors.value[field]
+      }
+    }
+    recognitionMessage.value = '识别完成，请核对合同日期；未识别出的字段请手动填写。'
+    const labels = { display_name: '姓名', id_number: '身份证号', username: '手机号' }
+    const mismatches = (response?.identity_mismatch_fields || []).map((field) => labels[field]).filter(Boolean)
+    if (mismatches.length) {
+      void showIdentityMismatchWarning(mismatches)
+    }
+  } catch (error) {
+    if (request === recognitionRequest && visible.value) {
+      recognitionMessage.value = `${getApiErrorMessage(error)} 可手动填写日期后继续。`
+    }
+  } finally {
+    if (request === recognitionRequest) recognizingContract.value = false
   }
 }
 
@@ -132,26 +239,23 @@ function selectFiles(event, isMain) {
   if (isMain) {
     draft.value.main = entries[0]
     delete formErrors.value.main
+    recognitionMessage.value = ''
+    recognizeMainFile(entries[0])
   } else {
     draft.value.supplements.push(...entries)
   }
 }
 
 async function save() {
-  if (!draft.value || saving.value) return
+  if (!draft.value || saving.value || recognizingContract.value) return
   formErrors.value = contractDraftErrors(draft.value)
   saveError.value = ''
   if (Object.keys(formErrors.value).length) return
 
   const userId = props.employee.id
   const original = draft.value.original
-  const upload = (entry) => uploadContractFile(entry, {
-    createIntent: async (payload) => unwrapResponse(await adminApi.createAttachmentUploadIntent(payload)),
-    putFile: (url, file, headers) => axios.put(url, file, {
-      headers, timeout: 120000, withCredentials: false,
-    }).catch(() => { throw new Error(`文件「${file.name}」上传失败，请重试。`) }),
-    complete: (id) => adminApi.completeAttachmentUpload(id),
-  })
+  recognitionRequest += 1
+  recognitionMessage.value = ''
   const persist = async (payload) => {
     if (!original) {
       await adminApi.createEmployeeContract(userId, payload)
@@ -165,7 +269,7 @@ async function save() {
 
   saving.value = true
   try {
-    const changed = await saveContractDraft(draft.value, upload, persist)
+    const changed = await saveContractDraft(draft.value, uploadEntry, persist)
     if (!active) return
     draft.value = null
     if (changed) {
@@ -177,6 +281,13 @@ async function save() {
   } finally {
     saving.value = false
   }
+}
+
+function cancelEdit() {
+  recognitionRequest += 1
+  recognizingContract.value = false
+  recognitionMessage.value = ''
+  draft.value = null
 }
 
 async function openFile(contractId, file, action) {
@@ -250,37 +361,48 @@ function previewFailed() {
             <el-form-item v-for="field in dateFields" :key="field.key" :label="field.label"
                           :error="formErrors[field.key]" required>
               <el-date-picker v-model="draft[field.key]" type="date" value-format="YYYY-MM-DD"
-                              :placeholder="field.label" @change="delete formErrors[field.key]" />
+                              :placeholder="field.label" @change="markDateEdited(field.key)" />
             </el-form-item>
           </div>
           <el-form-item label="主合同文件" required :error="formErrors.main">
             <div class="file-picker">
-              <span v-if="draft.main">{{ draft.main.name }}</span>
-              <input type="file" aria-label="主合同文件" :accept="CONTRACT_FILE_ACCEPT" :disabled="saving"
-                     @change="selectFiles($event, true)" />
+              <div class="file-row">
+                <span v-if="draft.main">{{ draft.main.name }} <small>{{ contractFileSizeLabel(draft.main) }}</small></span>
+                <el-button v-if="draft.main?.file" link type="primary" @click="openLocalPreview(draft.main)">预览</el-button>
+              </div>
+              <el-button :disabled="saving" @click="mainFileInput?.click()">选择文件</el-button>
+              <input ref="mainFileInput" type="file" hidden aria-label="选择主合同文件"
+                     :accept="CONTRACT_FILE_ACCEPT" :disabled="saving" @change="selectFiles($event, true)" />
             </div>
           </el-form-item>
           <el-form-item :label="`补充材料（${draft.supplements.length}/9）`">
             <div class="file-picker">
               <ul v-if="draft.supplements.length" class="selected-files">
                 <li v-for="(entry, index) in draft.supplements" :key="index">
-                  <span>{{ entry.name }}</span>
-                  <el-button link type="danger" @click="draft.supplements.splice(index, 1)">移除</el-button>
+                  <span>{{ entry.name }} <small>{{ contractFileSizeLabel(entry) }}</small></span>
+                  <span class="file-actions">
+                    <el-button v-if="entry.file" link type="primary" @click="openLocalPreview(entry)">预览</el-button>
+                    <el-button link type="danger" @click="draft.supplements.splice(index, 1)">移除</el-button>
+                  </span>
                 </li>
               </ul>
-              <input type="file" multiple aria-label="补充材料" :accept="CONTRACT_FILE_ACCEPT"
-                     :disabled="saving || draft.supplements.length >= MAX_SUPPLEMENT_FILES"
+              <el-button :disabled="saving || draft.supplements.length >= MAX_SUPPLEMENT_FILES"
+                         @click="supplementsFileInput?.click()">选择文件</el-button>
+              <input ref="supplementsFileInput" type="file" multiple hidden aria-label="选择补充材料"
+                     :accept="CONTRACT_FILE_ACCEPT" :disabled="saving || draft.supplements.length >= MAX_SUPPLEMENT_FILES"
                      @change="selectFiles($event, false)" />
             </div>
           </el-form-item>
           <p class="file-constraints">单文件最多 10 MiB。支持 PDF、PNG、JPEG、TXT、DOC、DOCX、XLS、XLSX。</p>
+          <p v-if="recognitionMessage" class="recognition-message" role="status">{{ recognitionMessage }}</p>
           <el-alert v-if="selectionError" :title="selectionError" type="warning" show-icon :closable="false" />
           <el-alert v-if="saveError" :title="saveError" type="error" show-icon :closable="false" />
           <p v-if="saving" role="status">正在验证文件并归档…</p>
           <div class="form-actions">
-            <el-button :disabled="saving" @click="draft = null">取消</el-button>
-            <el-button type="primary" native-type="submit" :loading="saving">
-              {{ saveError ? '重试保存' : '保存合同' }}
+            <el-button :disabled="saving" @click="cancelEdit">取消</el-button>
+            <el-button type="primary" native-type="submit" :loading="saving || recognizingContract"
+                       :disabled="recognizingContract">
+              {{ recognizingContract ? '正在识别合同' : saveError ? '重试保存' : '保存合同' }}
             </el-button>
           </div>
         </el-form>
@@ -316,21 +438,22 @@ function previewFailed() {
       </template>
     </div>
   </el-drawer>
+  <contract-local-preview v-model="localPreviewVisible" :file="localPreviewFile" />
 </template>
 
 <style scoped>
 .contract-archive, .contract-section, .archive-message, .file-picker { display: grid; gap: 10px; }
 .contract-archive { gap: 18px; }
 .contract-archive h2 { margin: 0; color: var(--el-text-color-primary); font-size: 16px; overflow-wrap: anywhere; }
-.archive-toolbar, .selected-files li { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.archive-toolbar, .selected-files li, .file-row, .file-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .archive-toolbar .el-button { flex-shrink: 0; }
 .archive-message { justify-items: start; }
 .date-inputs { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0 12px; }
 .date-inputs :deep(.el-date-editor) { width: 100%; }
 .file-picker { width: 100%; min-width: 0; overflow-wrap: anywhere; }
-.file-picker input { max-width: 100%; }
 .selected-files { list-style: none; padding: 0; margin: 0; }
 .file-constraints { margin: 0 0 12px; color: var(--el-text-color-secondary); font-size: 12px; }
+.recognition-message { margin: 0; color: var(--el-text-color-secondary); font-size: 13px; }
 .form-actions { display: flex; justify-content: end; margin-top: 16px; }
 .preview-image { max-width: 100%; max-height: 70vh; object-fit: contain; justify-self: center; }
 .preview-pdf { width: 100%; height: 70vh; border: 1px solid var(--el-border-color); border-radius: 6px; }
