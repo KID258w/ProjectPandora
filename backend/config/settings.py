@@ -52,6 +52,7 @@ INSTALLED_APPS = [
     "apps.push.apps.PushConfig",
     "apps.ai.apps.AiConfig",
     "apps.home.apps.HomeConfig",
+    "apps.crm_offline.apps.CrmOfflineConfig",
 ]
 
 MIDDLEWARE = [

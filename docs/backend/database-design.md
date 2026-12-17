@@ -742,7 +742,7 @@ crm_customer * ─── * crm_offline_business
 
 ### `crm_offline_business_participant`
 
-通过员工参与关系表保存多位参与员工，字段为 `id`、`business_id`、`user_id`、`created_at`，并增加 `UNIQUE(business_id, user_id)`。员工引用现有 `accounts_user`；仅允许关联有效业务账号。删除业务时级联删除参与关系；员工停用不删除其历史参与关系。
+通过员工参与关系表保存多位参与员工，字段为 `id`、`business_id`、`user_id`、`created_at`，并增加 `UNIQUE(business_id, user_id)`。员工引用现有 `accounts_user`（`PROTECT`）；仅允许新增启用的业务账号。删除业务时级联删除参与关系；员工停用不删除其历史参与关系。
 
 ### 索引与删除行为
 
@@ -750,7 +750,7 @@ crm_customer * ─── * crm_offline_business
 - `crm_online_order.order_number`：唯一索引；`customer_id`、`ordered_at`、`order_status`、`payment_status` 建立列表查询索引。商品描述、交易单号和收件手机号按实际 MySQL 版本选用前缀索引或受控查询；不假设全文索引配置。
 - `crm_offline_business.occurred_at`、`business_type`、`primary_responsible_id` 建立列表筛选索引。
 - `crm_offline_business_customer` 分别索引 `customer_id`、`business_id`，并保持业务/客户组合唯一。
-- 删除客户使用事务物理删除客户和线上订单，并移除其全部逐客户线下业务关系。仍有其他客户关系的共享业务保留；若关系删除后某业务已无客户，则在同一服务事务内删除该孤儿业务。
+- 删除客户使用 Django ORM 事务物理删除客户、线上订单和逐客户线下业务关系。线下业务模块监听客户删除，在同一事务内锁定相关业务并清理已无客户关联的业务。仍有其他客户关系的共享业务保留。管理端删除服务应先锁定客户，再执行 ORM 删除，以便串行处理该客户的新增业务关联。
 - 删除整条线下业务使用事务删除业务、全部客户明细及参与关系。删除确认展示受影响客户数。
 - 不新增 CRM 导入批次表；行错误在导入响应中即时返回。后续若需要导入历史审计或重新下载结果，再另行扩展。
 
@@ -760,4 +760,4 @@ crm_customer * ─── * crm_offline_business
 - 客户资料以最新导入快照为准；导入不删除新文件中未出现的历史订单。商城用户名变更不自动合并客户。
 - 新线下业务及所有客户明细应在同一事务中创建，且在提交前重新核验所有客户的实名和会员有效期。
 - Web 接口使用当前管理员账号和授权规则；App 查询面向所有认证业务账号，App 写入要求创始人角色。CRM 客户 ID 与员工 `User.id` 使用不同实体及外键，避免把客户误当作系统账号。
-- CRM 不引入新的审计留存策略。Web 管理操作与 App 操作按现有适用审计机制处理；客户手机号、地址及完整导入行不得进入普通日志。
+- CRM 不引入新的审计留存策略。Web 管理操作与 App 操作按现有适用审计机制处理。线下业务写入和审计同事务提交，App 审计记录操作、业务 ID 和字段名。客户手机号、地址、完整导入行及客户明细内容不写入线下业务操作审计。

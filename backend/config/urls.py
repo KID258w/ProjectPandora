@@ -21,6 +21,7 @@ urlpatterns = [
     path("api/v1/app/", include("apps.content.app_urls")),
     path("api/v1/app/", include("apps.ai.urls")),
     path("api/v1/app/", include("apps.home.urls")),
+    path("api/v1/app/crm/", include("apps.crm_offline.urls")),
     path(
         "api/schema/",
         SpectacularAPIView.as_view(permission_classes=[AllowAny]),

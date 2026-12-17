@@ -3600,7 +3600,7 @@ AI 聊天附件使用第 3.6 节所列 AI 专用上传路由和独立归属记�
 
 ## CRM 客户、线上订单与线下业务（OpenSpec `customer-order-crm`，设计草案）
 
-以下接口是 CRM 首期开发契约草案，尚未实现，需在实现后同步到 Swagger。Web 端沿用现有管理端认证、授权和审计规则；不额外按 App 创始人角色判断。App 端客户和业务数据对所有已认证业务账号可读；所有新增、修改、删除接口由后端检查当前账号为启用的创始人。其他 App 业务账号的客户端隐藏写入入口，直接调用写接口仍返回 `403`。
+客户和线上订单接口由后端 PR 1 实现。线下业务接口与 Swagger 由后端 PR 2 提供，依赖 PR 1 的 CRM 客户模型和迁移。Web 端沿用现有管理端认证、授权和审计规则；不额外按 App 创始人角色判断。App 端客户和业务数据对所有已认证业务账号可读；所有新增、修改、删除接口由后端检查当前账号为启用的创始人。其他 App 业务账号的客户端隐藏写入入口，直接调用写接口仍返回 `403`。
 
 ### Web 管理端 CRM
 
@@ -3633,13 +3633,14 @@ Web 客户资料 PATCH 仅接受实名、会员到期日、已省金额、活动
 | `GET /api/v1/app/crm/customers/{customer_id}/orders/` | 查看该客户线上订单；所有业务账号可读 |
 | `POST /api/v1/app/crm/customers/{customer_id}/orders/` | 为当前客户单条录入线上订单；仅创始人 |
 | `GET /api/v1/app/crm/customers/{customer_id}/offline-businesses/` | 查看该客户关联的线下业务及客户明细；所有业务账号可读 |
+| `POST /api/v1/app/crm/customers/{customer_id}/offline-businesses/` | 从当前客户档案新建线下业务；仅创始人 |
 | `GET /api/v1/app/crm/offline-businesses/` | 分页查看全部线下业务；所有业务账号可读 |
 | `POST /api/v1/app/crm/offline-businesses/` | 新建一条线下业务并关联一位或多位客户；仅创始人 |
 | `GET /api/v1/app/crm/offline-businesses/{business_id}/` | 查看共享业务信息和逐客户明细；所有业务账号可读 |
 | `PATCH /api/v1/app/crm/offline-businesses/{business_id}/` | 修改共享业务信息及客户明细集合；仅创始人 |
 | `DELETE /api/v1/app/crm/offline-businesses/{business_id}/` | 从业务列表删除整条业务及全部客户关联；单客户业务也可从该客户档案调用此接口删除；仅创始人 |
 | `PATCH /api/v1/app/crm/offline-businesses/{business_id}/customers/{customer_id}/` | 修改该客户的数量/人数、金额或备注；仅创始人 |
-| `DELETE /api/v1/app/crm/offline-businesses/{business_id}/customers/{customer_id}/` | 多客户业务中只移除该客户关联；仅创始人 |
+| `DELETE /api/v1/app/crm/offline-businesses/{business_id}/customers/{customer_id}/` | 移除该客户关联，若为最后一位客户则清理业务；仅创始人 |
 | `GET /api/v1/app/crm/eligible-customers/?keyword=...` | 搜索实名且会员有效的客户供线下业务表单选择；所有业务账号可读 |
 
 App 客户列表使用与 Web 相同的关键词、会员和实名筛选及实名优先排序。客户详情订单筛选复用 Web 的订单参数。App 不提供客户创建、客户 Excel 导入、Web 订单批量维护或线下业务付款状态。
@@ -3663,7 +3664,11 @@ App 客户列表使用与 Web 相同的关键词、会员和实名筛选及实�
 }
 ```
 
-`business_type` 的值为 `performance_ticket`、`private_banquet`、`enterprise_visit`、`salon`、`other`。创建前服务端逐一校验客户实名和会员有效期。客户档案入口只提交当前客户一行，业务列表入口提交已搜索并多选的客户。`quantity` 为正整数；金额为非负十进制数。修改共享字段更新所有关联客户所见的信息；逐客户 PATCH 仅修改该客户行。多客户业务在客户档案移除单个关联；单客户业务可从档案删除整条业务。整条删除前由 App 显示影响客户数；删最后一位客户关联时服务端清理无关联业务。
+`business_type` 的值为 `performance_ticket`、`private_banquet`、`enterprise_visit`、`salon`、`other`。发生时间使用带时区的 ISO 8601 时间并且不能晚于当前时间。新建或新增关联时，服务端逐一校验客户实名和会员有效期。会员到期日按北京时间判断，当天仍有效。候选客户接口按实名或商城用户名匹配关键词。客户档案入口仅接受一条客户明细，且明细中的 `customer_id` 必须等于路径 ID。业务列表入口可提交多位客户。`quantity` 为正整数，`amount` 为最多两位小数的非负十进制金额。
+
+线下业务列表按发生时间和 ID 降序分页。响应包含 `primary_responsible` 和 `participants`（员工 ID 和显示名）、`customer_count`（全部关联客户数）以及 `customer_details`（含客户 ID、客户姓名和逐客户字段）。从客户档案查询时，`customer_details` 仅包含当前客户，从业务列表或业务详情查询时包含全部关联客户。整条删除前由 App 使用 `customer_count` 显示影响范围。
+
+修改共享字段会更新所有关联客户所见的信息。整条 PATCH 省略 `customer_details` 时保留现有关联；提交该字段时按非空集合替换，校验新增客户，已有客户即使会员已过期也可编辑或保留。逐客户 PATCH 只更新该客户明细。两个 DELETE 接口成功时均返回 `204`，无响应体。
 
 客户删除为物理删除。Web 确认界面说明将删除会员资料、该客户线上订单和其线下业务关系；删除后若共享业务仍有其他客户，保留共享业务及其他客户明细。后续 Excel 再出现该商城用户名时，按新客户建档。
 
