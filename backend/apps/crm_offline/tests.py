@@ -1,12 +1,17 @@
 from datetime import UTC, datetime, timedelta
+from unittest import SkipTest
 from unittest.mock import patch
 
+from django.apps import apps
 from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import AccessToken
 
 from apps.accounts.models import AppOperationAuditLog, Department, User
+
+if not apps.is_installed("apps.crm_offline"):
+    raise SkipTest("Use config.crm_contract_test_settings to test offline CRM before the orders app is installed.")
 
 from .models import OfflineBusiness, OfflineBusinessCustomer, OfflineBusinessParticipant
 from .services import customer_model
