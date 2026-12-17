@@ -21,6 +21,7 @@ import com.projectpandora.app.core.network.ApiClient
 import com.projectpandora.app.feature.account.*
 import com.projectpandora.app.feature.ai.ApiAiAssistantRepository
 import com.projectpandora.app.feature.ai.AiMapScreen
+import com.projectpandora.app.feature.crm.CrmScreen
 import com.projectpandora.app.feature.home.HomeScreen
 import com.projectpandora.app.feature.logs.LogsScreen
 import com.projectpandora.app.feature.logs.TagManagementScreen
@@ -59,6 +60,7 @@ fun PandoraApp(
     val tokenStorage = remember(context) { AndroidTokenStorage(context) }
     val preferences = remember(context) { AccountPreferences(context) }
     val businessApi = remember(tokenStorage) { ApiClient.createBusinessApi(tokenStorage) }
+    val crmDeleteApi = remember(tokenStorage) { ApiClient.createCrmDeleteApi(tokenStorage) }
     val aiAssistantRepository = remember(tokenStorage, businessApi, context) {
         ApiAiAssistantRepository(
             businessApi = businessApi,
@@ -179,7 +181,13 @@ fun PandoraApp(
                         onOpenOrganization = { nav.navigate("organization-relationships") },
                         onTask = { id, _ -> nav.navigate("task-center/$id") },
                         memberName = user?.name.orEmpty(),
+                        onOpenCrm = { nav.navigate(AppRoute.CRM) },
                     )
+                }
+                composable(AppRoute.CRM) {
+                    if (user != null) {
+                        CrmScreen(api = businessApi, deleteApi = crmDeleteApi, canWrite = user.isActive && user.role == "创始人", onBack = { nav.popBackStack() })
+                    }
                 }
                 composable("member-work-views/{memberId}?name={name}") { entry ->
                     val memberId = entry.arguments?.getString("memberId")?.toLongOrNull()

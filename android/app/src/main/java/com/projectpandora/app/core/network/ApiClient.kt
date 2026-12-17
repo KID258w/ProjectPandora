@@ -1,6 +1,7 @@
 package com.projectpandora.app.core.network
 
 import com.projectpandora.app.BuildConfig
+import com.projectpandora.app.feature.crm.CrmDeleteApi
 import com.projectpandora.app.feature.account.AppAccountApi
 import com.projectpandora.app.feature.account.AppTokenRefreshApi
 import com.projectpandora.app.feature.account.RefreshRequest
@@ -23,6 +24,9 @@ object ApiClient {
 
     fun createBusinessApi(tokenStorage: TokenStorage, baseUrl: String = BuildConfig.API_BASE_URL): BusinessApi =
         authenticatedRetrofit(tokenStorage, baseUrl).create(BusinessApi::class.java)
+
+    fun createCrmDeleteApi(tokenStorage: TokenStorage, baseUrl: String = BuildConfig.API_BASE_URL): CrmDeleteApi =
+        authenticatedRetrofit(tokenStorage, baseUrl).create(CrmDeleteApi::class.java)
 
     fun createAiStreamingApi(tokenStorage: TokenStorage, baseUrl: String = BuildConfig.API_BASE_URL): AiStreamingApi =
         authenticatedRetrofit(tokenStorage, baseUrl).create(AiStreamingApi::class.java)
