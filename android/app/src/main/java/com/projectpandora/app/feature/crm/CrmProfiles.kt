@@ -40,7 +40,8 @@ internal fun CustomerProfile(repo: CrmRepository, id: Long, canWrite: Boolean, b
         CrmLoad(repo, id, load = { repo.getCustomer(id) }) { c ->
             CrmGroup(Modifier.padding(horizontal = CrmDesign.gutter, vertical = 10.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Column(Modifier.weight(1f).padding(top = 7.dp)) {
+                    Column(Modifier.weight(1f).padding(top = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(CrmDesign.titleSubtitleSpacing)) {
                         CrmText(c.displayName, type = CrmType.Section)
                         CrmText(c.membershipLabel, type = CrmType.Meta, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -160,7 +161,7 @@ internal fun BusinessProfile(repo: CrmRepository, id: Long, customerId: Long?, c
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 CrmGroup {
                     CrmText(row.string("name"), type = CrmType.Section)
-                    CrmText(businessSummary(row), type = CrmType.Meta, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    CrmText(businessSummary(row), Modifier.padding(top = CrmDesign.titleSubtitleSpacing), type = CrmType.Meta, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     val owner = row.obj("primary_responsible")?.string("display_name").orEmpty()
                         .ifBlank { row.string("primary_responsible_name").ifBlank { row.string("primary_responsible_id") } }
                     CrmFact("主要负责人", owner)

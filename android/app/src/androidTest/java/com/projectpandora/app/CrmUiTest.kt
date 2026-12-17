@@ -3,6 +3,7 @@ package com.projectpandora.app
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,6 +25,18 @@ import retrofit2.Response
 
 class CrmUiTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun emptyOrderHighlightsRequiredFieldsAfterSave() {
+        launch(true, Fixture())
+        awaitTag("crm-customer-301")
+        compose.onNodeWithTag("crm-customer-301").performClick()
+        awaitTag("crm-add-record")
+        compose.onNodeWithTag("crm-add-record").performClick()
+        compose.onNodeWithTag("crm-add-order").performClick()
+        awaitText("订单编号（必填）")
+        compose.onNodeWithTag("crm-save-order").performScrollTo().performClick()
+        compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Error)).assertCountEquals(4)
+    }
 
     @Test fun companyEntryNavigatesToCustomerAndBusiness() {
         val api = Fixture()

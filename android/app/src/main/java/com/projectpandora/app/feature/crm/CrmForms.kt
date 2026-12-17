@@ -20,13 +20,14 @@ import com.projectpandora.app.core.network.string
 import kotlinx.coroutines.launch
 
 @Composable
-private fun CrmSave(tag: String, modifier: Modifier = Modifier, save: suspend () -> Unit) {
+private fun CrmSave(tag: String, modifier: Modifier = Modifier, onAttempt: () -> Unit = {}, save: suspend () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (error.isNotBlank()) CrmProblem(error)
         CrmPrimary(label = if (busy) "保存中…" else "保存", onClick = {
+            onAttempt()
             busy = true; error = ""
             scope.launch {
                 try { save() } catch (e: Exception) { error = e.crmMessage() } finally { busy = false }
@@ -37,6 +38,7 @@ private fun CrmSave(tag: String, modifier: Modifier = Modifier, save: suspend ()
 
 @Composable
 internal fun OnlineOrderForm(repo: CrmRepository, customerId: Long, back: () -> Unit) {
+    var attempted by rememberSaveable { mutableStateOf(false) }
     var number by rememberSaveable { mutableStateOf("") }
     var goods by rememberSaveable { mutableStateOf("") }
     var amount by rememberSaveable { mutableStateOf("") }
@@ -57,13 +59,15 @@ internal fun OnlineOrderForm(repo: CrmRepository, customerId: Long, back: () -> 
                 CrmGroup { CrmFact("关联客户", c.displayName) }
                 CrmGroup {
                     CrmText("订单信息", type = CrmType.Section)
-                    CrmField("订单编号（必填）", number, { number = it })
-                    CrmField("商品信息（必填）", goods, { goods = it }, singleLine = false)
-                    CrmField("订单金额（元）", amount, { amount = it }, KeyboardType.Decimal)
-                    CrmField("实付金额（元）", paid, { paid = it }, KeyboardType.Decimal)
+                    CrmField("订单编号（必填）", number, { number = it }, invalid = attempted && number.trim().length !in 1..128)
+                    CrmField("商品信息（必填）", goods, { goods = it }, singleLine = false, invalid = attempted && goods.isBlank())
+                    CrmField("订单金额（元）", amount, { amount = it }, KeyboardType.Decimal,
+                        invalid = attempted && !validCrmAmount(amount))
+                    CrmField("实付金额（元）", paid, { paid = it }, KeyboardType.Decimal,
+                        invalid = attempted && !validCrmAmount(paid))
                     CrmChoice("订单状态", status, orderStates) { status = it }
                     CrmChoice("支付状态", payment, paymentStates) { payment = it }
-                    CrmDateField("下单时间（北京时间）", time, { time = it })
+                    CrmDateField("下单时间（北京时间）", time, { time = it }, invalid = attempted && time.isBlank())
                 }
                 CrmGroup {
                     CrmText("交易与配送（选填）", type = CrmType.Section)
@@ -74,7 +78,7 @@ internal fun OnlineOrderForm(repo: CrmRepository, customerId: Long, back: () -> 
                     CrmField("快递公司", courier, { courier = it })
                     CrmField("快递单号", tracking, { tracking = it })
                 }
-                CrmSave("crm-save-order") {
+                CrmSave("crm-save-order", onAttempt = { attempted = true }) {
                     repo.createOrder(customerId, orderRequest(mapOf(
                         "order_number" to number, "goods_info" to goods, "order_amount" to amount, "paid_amount" to paid,
                         "ordered_at" to time, "transaction_number" to transaction, "recipient_name" to name,
@@ -110,6 +114,7 @@ internal fun OfflineForm(repo: CrmRepository, id: Long?, lockedId: Long?, back: 
 
 @Composable
 private fun OfflineFields(repo: CrmRepository, id: Long?, seed: OfflineSeed, original: List<OfflineLink>, back: () -> Unit) {
+    var attempted by rememberSaveable { mutableStateOf(false) }
     val row = seed.row
     var type by rememberSaveable { mutableStateOf(row?.string("business_type").orEmpty()) }
     var name by rememberSaveable { mutableStateOf(row?.string("name").orEmpty()) }
@@ -131,13 +136,13 @@ private fun OfflineFields(repo: CrmRepository, id: Long?, seed: OfflineSeed, ori
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         CrmGroup {
             CrmText("活动信息", type = CrmType.Section)
-            CrmChoice("业务类型", type, businessTypes) { type = it }
-            CrmField("业务／活动名称", name, { name = it })
-            CrmDateField("发生时间（北京时间）", time, { time = it })
+            CrmChoice("业务类型", type, businessTypes, invalid = attempted && type !in businessTypes) { type = it }
+            CrmField("业务／活动名称", name, { name = it }, invalid = attempted && name.trim().length !in 1..200)
+            CrmDateField("发生时间（北京时间）", time, { time = it }, invalid = attempted && time.isBlank())
             val label = owner?.let { peopleLabels[it] ?: row?.takeIf { r -> r.long("primary_responsible_id") == it }
                     ?.obj("primary_responsible")?.string("display_name")?.takeIf(String::isNotBlank) ?: "员工 #$it" } ?: "请选择"
-            CrmOutline("主要负责人：$label", { pickPeople = "owner" }, Modifier.fillMaxWidth())
-            CrmOutline("参与员工：已选 ${participants.size} 人", { pickPeople = "participants" }, Modifier.fillMaxWidth())
+            CrmOutline("主要负责人：$label", { pickPeople = "owner" }, invalid = attempted && owner == null)
+            CrmOutline("参与员工：已选 ${participants.size} 人", { pickPeople = "participants" })
             CrmField("业务说明", description, { description = it }, singleLine = false)
         }
         CrmText("客户明细", type = CrmType.Section, modifier = Modifier.padding(top = 4.dp))
@@ -146,10 +151,10 @@ private fun OfflineFields(repo: CrmRepository, id: Long?, seed: OfflineSeed, ori
         if (links.isEmpty()) CrmText("请选择至少一位已实名且会员有效的客户。")
         links.forEach { link ->
             key(link.customerId) {
-                LinkFields(link) { new -> links = links.map { if (it.customerId == new.customerId) new else it } }
+                LinkFields(link, attempted) { new -> links = links.map { if (it.customerId == new.customerId) new else it } }
             }
         }
-        CrmSave("crm-save-offline") {
+        CrmSave("crm-save-offline", onAttempt = { attempted = true }) {
             repo.saveBusiness(id, OfflineDraft(type, name, time, owner, participants.toSet(), description, links)
                 .request(includeLinks = true))
             back()
@@ -177,12 +182,14 @@ private val offlineLinksSaver = listSaver<List<OfflineLink>, String>(
 private fun Customer.newLink() = OfflineLink(id, displayName, "1", "", "")
 
 @Composable
-private fun LinkFields(link: OfflineLink, change: (OfflineLink) -> Unit) {
+private fun LinkFields(link: OfflineLink, attempted: Boolean = false, change: (OfflineLink) -> Unit) {
     CrmGroup {
         CrmText(link.name, type = CrmType.Section)
         CrmSeparator()
-        CrmField("数量／人数", link.quantity, { change(link.copy(quantity = it)) }, KeyboardType.Number)
-        CrmField("交易金额（元，可为 0）", link.amount, { change(link.copy(amount = it)) }, KeyboardType.Decimal)
+        CrmField("数量／人数", link.quantity, { change(link.copy(quantity = it)) }, KeyboardType.Number,
+            invalid = attempted && (link.quantity.trim().toIntOrNull() ?: 0) <= 0)
+        CrmField("交易金额（元，可为 0）", link.amount, { change(link.copy(amount = it)) }, KeyboardType.Decimal,
+            invalid = attempted && !validCrmAmount(link.amount))
         CrmField("客户备注", link.note, { change(link.copy(note = it)) }, singleLine = false)
     }
 }
@@ -195,14 +202,17 @@ internal fun LinkForm(repo: CrmRepository, id: Long, customerId: Long, back: () 
             if (current == null) CrmProblem("当前业务已不再关联这位客户。")
             else {
                 var draft by remember(current) { mutableStateOf(current) }
+                var attempted by rememberSaveable { mutableStateOf(false) }
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(CrmDesign.gutter)) {
-                    LinkFields(draft) { draft = it }
-                    CrmSave("crm-save-link") { repo.saveLink(id, draft); back() }
+                    LinkFields(draft, attempted) { draft = it }
+                    CrmSave("crm-save-link", onAttempt = { attempted = true }) { repo.saveLink(id, draft); back() }
                 }
             }
         }
     }
 }
+
+private fun validCrmAmount(value: String) = runCatching { crmAmount(value, "金额") }.isSuccess
 
 @Composable
 private fun EligiblePicker(repo: CrmRepository, selected: List<OfflineLink>, close: () -> Unit,

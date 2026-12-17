@@ -17,10 +17,13 @@ import com.projectpandora.app.ui.theme.PandoraColors
 internal object CrmDesign {
     val gutter = 20.dp
     val group = RoundedCornerShape(16.dp)
-    val button = RoundedCornerShape(18.dp)
+    val button = RoundedCornerShape(14.dp)
     val field = RoundedCornerShape(12.dp)
     val outline = PandoraColors.Line
     val controlOutline = PandoraColors.Muted.copy(alpha = .52f)
+    val invalidOutline = Color(0xFFB66F70)
+    val cardBackground = Color(0xFFF5F6F7)
+    val titleSubtitleSpacing = 8.dp
 }
 
 internal enum class CrmType { Page, Section, Body, Detail, Action, Meta }
@@ -58,26 +61,27 @@ internal fun CrmSeparator(modifier: Modifier = Modifier) {
 @Composable
 internal fun CrmGroup(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Surface(modifier.fillMaxWidth(), shape = CrmDesign.group,
-        border = BorderStroke(1.dp, CrmDesign.outline), color = MaterialTheme.colorScheme.surface) {
-        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp), content = content)
+        border = BorderStroke(1.dp, CrmDesign.outline), color = CrmDesign.cardBackground,
+        tonalElevation = 0.dp, shadowElevation = 1.dp) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
     }
 }
 
 @Composable
 internal fun CrmPrimary(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
-    Button(onClick = onClick, modifier = modifier.heightIn(min = 48.dp), enabled = enabled,
-        shape = CrmDesign.button, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)) {
+    Button(onClick = onClick, modifier = modifier, enabled = enabled,
+        shape = CrmDesign.button, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)) {
         CrmText(label, type = CrmType.Action, maxLines = 1)
     }
 }
 
 @Composable
 internal fun CrmOutline(
-    label: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
+    label: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, invalid: Boolean = false,
 ) {
-    OutlinedButton(onClick = onClick, modifier = modifier.heightIn(min = 48.dp), enabled = enabled,
-        shape = CrmDesign.field, border = BorderStroke(1.dp, CrmDesign.controlOutline),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
+    OutlinedButton(onClick = onClick, modifier = modifier, enabled = enabled,
+        shape = CrmDesign.field, border = BorderStroke(1.dp, if (invalid) CrmDesign.invalidOutline else CrmDesign.controlOutline),
+        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 5.dp)) {
         CrmText(label, type = CrmType.Action)
     }
 }

@@ -155,7 +155,7 @@ internal fun CrmRow(title: String, secondary: String = "", tag: String = "", ope
         Column(Modifier.weight(1f)) {
             CrmText(title, type = CrmType.Section, maxLines = 2)
             if (secondary.isNotBlank()) CrmText(secondary, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                type = CrmType.Meta, modifier = Modifier.padding(top = 4.dp), maxLines = 2)
+                type = CrmType.Meta, modifier = Modifier.padding(top = CrmDesign.titleSubtitleSpacing), maxLines = 2)
         }
         if (open != null) CrmText("›", Modifier.padding(start = 8.dp), type = CrmType.Section,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -166,23 +166,25 @@ internal fun CrmRow(title: String, secondary: String = "", tag: String = "", ope
 @Composable
 internal fun CrmField(
     title: String, value: String, onValue: (String) -> Unit, type: KeyboardType = KeyboardType.Text,
-    singleLine: Boolean = true,
+    singleLine: Boolean = true, invalid: Boolean = false,
 ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         CrmText(title, type = CrmType.Detail, color = MaterialTheme.colorScheme.onSurfaceVariant)
         OutlinedTextField(value, onValue, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics {
             contentDescription = title
         }, shape = CrmDesign.field, textStyle = CrmInputStyle(),
-            colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = CrmDesign.controlOutline),
+            isError = invalid,
+            colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = CrmDesign.controlOutline,
+                errorBorderColor = CrmDesign.invalidOutline, errorCursorColor = CrmDesign.invalidOutline),
             singleLine = singleLine, keyboardOptions = KeyboardOptions(keyboardType = type))
     }
 }
 
 @Composable
-internal fun CrmChoice(label: String, value: String, choices: Map<String, String>, onSelect: (String) -> Unit) {
+internal fun CrmChoice(label: String, value: String, choices: Map<String, String>, invalid: Boolean = false, onSelect: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        CrmOutline("$label：${choices[value] ?: "请选择"}  ▾", { open = true })
+        CrmOutline("$label：${choices[value] ?: "请选择"}  ▾", { open = true }, invalid = invalid)
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             choices.forEach { (key, title) ->
                 DropdownMenuItem(text = { CrmText(title) }, onClick = { open = false; onSelect(key) })
@@ -192,7 +194,7 @@ internal fun CrmChoice(label: String, value: String, choices: Map<String, String
 }
 
 @Composable
-internal fun CrmDateField(label: String, value: String, onValue: (String) -> Unit, dateOnly: Boolean = false) {
+internal fun CrmDateField(label: String, value: String, onValue: (String) -> Unit, dateOnly: Boolean = false, invalid: Boolean = false) {
     val context = LocalContext.current
     CrmOutline("$label：${value.ifBlank { "请选择" }}", {
         val c = Calendar.getInstance(businessTimeZone)
@@ -207,7 +209,7 @@ internal fun CrmDateField(label: String, value: String, onValue: (String) -> Uni
             }, normalized.drop(8).take(2).toIntOrNull() ?: c.get(Calendar.HOUR_OF_DAY),
                 normalized.drop(10).take(2).toIntOrNull() ?: c.get(Calendar.MINUTE), true).show()
         }, y, m, d).show()
-    })
+    }, invalid = invalid)
 }
 
 private val memberships = linkedMapOf("" to "全部", "member" to "会员", "non_member" to "非会员")
