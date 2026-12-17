@@ -13,6 +13,18 @@
 
 日期按北京时间录入，并发送带偏移量的 ISO 8601 时间。金额按十进制字符串发送，支持 0。App 不读取 Excel、不提供新建客户、不记录线下收款状态。
 
+## 模拟器截图
+
+以下页面由 CRM Compose 测试使用虚构数据生成。
+
+![客户列表](images/crm/crm-index.png)
+
+![客户档案](images/crm/crm-profile.png)
+
+![线上订单录入](images/crm/crm-order-form.png)
+
+![线下业务详情](images/crm/crm-business.png)
+
 ## 联调检查
 
 1. 真实后端上线后核对列表外层 data.results / next、客户字段、participants 与 customer_details；检查线上订单的日期范围边界。

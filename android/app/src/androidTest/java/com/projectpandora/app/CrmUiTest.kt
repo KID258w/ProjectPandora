@@ -49,6 +49,7 @@ class CrmUiTest {
         compose.onNodeWithTag("crm-add-record").performClick()
         compose.onNodeWithTag("crm-add-order").performClick()
         awaitText("订单编号（必填）")
+        saveShot("crm-order-form")
         compose.onNodeWithText("关联客户").assertExists()
         compose.onNodeWithText("山茶空间").assertExists()
         compose.onNodeWithText("返回").performClick()
