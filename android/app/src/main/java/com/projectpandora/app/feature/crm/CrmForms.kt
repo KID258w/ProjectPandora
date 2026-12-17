@@ -10,7 +10,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.google.gson.JsonObject
@@ -27,12 +26,12 @@ private fun CrmSave(tag: String, modifier: Modifier = Modifier, save: suspend ()
     val scope = rememberCoroutineScope()
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (error.isNotBlank()) CrmProblem(error)
-        Button(onClick = {
+        CrmPrimary(label = if (busy) "保存中…" else "保存", onClick = {
             busy = true; error = ""
             scope.launch {
                 try { save() } catch (e: Exception) { error = e.crmMessage() } finally { busy = false }
             }
-        }, modifier = Modifier.fillMaxWidth().testTag(tag), enabled = !busy) { Text(if (busy) "保存中…" else "保存") }
+        }, modifier = Modifier.fillMaxWidth().testTag(tag), enabled = !busy)
     }
 }
 
@@ -53,24 +52,28 @@ internal fun OnlineOrderForm(repo: CrmRepository, customerId: Long, back: () -> 
     var tracking by rememberSaveable { mutableStateOf("") }
     CrmLayout("录入线上订单", back) {
         CrmLoad(repo, customerId, load = { repo.getCustomer(customerId) }) { c ->
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp),
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(CrmDesign.gutter),
                 verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                CrmFact("关联客户", c.displayName)
-                CrmField("订单编号（必填）", number, { number = it })
-                CrmField("商品信息（必填）", goods, { goods = it }, singleLine = false)
-                CrmField("订单金额（元）", amount, { amount = it }, KeyboardType.Decimal)
-                CrmField("实付金额（元）", paid, { paid = it }, KeyboardType.Decimal)
-                CrmChoice("订单状态", status, orderStates) { status = it }
-                CrmChoice("支付状态", payment, paymentStates) { payment = it }
-                CrmDateField("下单时间（北京时间）", time, { time = it })
-                HorizontalDivider()
-                Text("交易与配送（选填）", fontWeight = FontWeight.SemiBold)
-                CrmField("交易单号", transaction, { transaction = it })
-                CrmField("收货人", name, { name = it })
-                CrmField("手机号", phone, { phone = it }, KeyboardType.Phone)
-                CrmField("收货地址", address, { address = it })
-                CrmField("快递公司", courier, { courier = it })
-                CrmField("快递单号", tracking, { tracking = it })
+                CrmGroup { CrmFact("关联客户", c.displayName) }
+                CrmGroup {
+                    CrmText("订单信息", type = CrmType.Section)
+                    CrmField("订单编号（必填）", number, { number = it })
+                    CrmField("商品信息（必填）", goods, { goods = it }, singleLine = false)
+                    CrmField("订单金额（元）", amount, { amount = it }, KeyboardType.Decimal)
+                    CrmField("实付金额（元）", paid, { paid = it }, KeyboardType.Decimal)
+                    CrmChoice("订单状态", status, orderStates) { status = it }
+                    CrmChoice("支付状态", payment, paymentStates) { payment = it }
+                    CrmDateField("下单时间（北京时间）", time, { time = it })
+                }
+                CrmGroup {
+                    CrmText("交易与配送（选填）", type = CrmType.Section)
+                    CrmField("交易单号", transaction, { transaction = it })
+                    CrmField("收货人", name, { name = it })
+                    CrmField("手机号", phone, { phone = it }, KeyboardType.Phone)
+                    CrmField("收货地址", address, { address = it })
+                    CrmField("快递公司", courier, { courier = it })
+                    CrmField("快递单号", tracking, { tracking = it })
+                }
                 CrmSave("crm-save-order") {
                     repo.createOrder(customerId, orderRequest(mapOf(
                         "order_number" to number, "goods_info" to goods, "order_amount" to amount, "paid_amount" to paid,
@@ -124,24 +127,23 @@ private fun OfflineFields(repo: CrmRepository, id: Long?, seed: OfflineSeed, ori
     var pickCustomers by remember { mutableStateOf(false) }
     var pickPeople by remember { mutableStateOf<String?>(null) }
     val peopleLabels = remember { mutableStateMapOf<Long, String>() }
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp),
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(CrmDesign.gutter),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        CrmChoice("业务类型", type, businessTypes) { type = it }
-        CrmField("业务／活动名称", name, { name = it })
-        CrmDateField("发生时间（北京时间）", time, { time = it })
-        OutlinedButton({ pickPeople = "owner" }) {
+        CrmGroup {
+            CrmText("活动信息", type = CrmType.Section)
+            CrmChoice("业务类型", type, businessTypes) { type = it }
+            CrmField("业务／活动名称", name, { name = it })
+            CrmDateField("发生时间（北京时间）", time, { time = it })
             val label = owner?.let { peopleLabels[it] ?: row?.takeIf { r -> r.long("primary_responsible_id") == it }
-                ?.obj("primary_responsible")?.string("display_name")?.takeIf(String::isNotBlank) ?: "员工 #$it" } ?: "请选择"
-            Text("主要负责人：$label")
+                    ?.obj("primary_responsible")?.string("display_name")?.takeIf(String::isNotBlank) ?: "员工 #$it" } ?: "请选择"
+            CrmOutline("主要负责人：$label", { pickPeople = "owner" }, Modifier.fillMaxWidth())
+            CrmOutline("参与员工：已选 ${participants.size} 人", { pickPeople = "participants" }, Modifier.fillMaxWidth())
+            CrmField("业务说明", description, { description = it }, singleLine = false)
         }
-        OutlinedButton({ pickPeople = "participants" }) { Text("参与员工：已选 ${participants.size} 人") }
-        CrmField("业务说明", description, { description = it }, singleLine = false)
-        HorizontalDivider(Modifier.padding(vertical = 8.dp))
-        Text("客户明细", fontWeight = FontWeight.SemiBold)
-        if (id == null && seed.fixed == null) OutlinedButton({ pickCustomers = true }, Modifier.testTag("crm-pick-customers")) {
-            Text("搜索并选择客户（${links.size}）")
-        }
-        if (links.isEmpty()) Text("请选择至少一位已实名且会员有效的客户。")
+        CrmText("客户明细", type = CrmType.Section, modifier = Modifier.padding(top = 4.dp))
+        if (id == null && seed.fixed == null) CrmOutline("搜索并选择客户（${links.size}）",
+            { pickCustomers = true }, Modifier.testTag("crm-pick-customers"))
+        if (links.isEmpty()) CrmText("请选择至少一位已实名且会员有效的客户。")
         links.forEach { link ->
             key(link.customerId) {
                 LinkFields(link) { new -> links = links.map { if (it.customerId == new.customerId) new else it } }
@@ -176,8 +178,9 @@ private fun Customer.newLink() = OfflineLink(id, displayName, "1", "", "")
 
 @Composable
 private fun LinkFields(link: OfflineLink, change: (OfflineLink) -> Unit) {
-    Column(Modifier.padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Text(link.name, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 5.dp))
+    CrmGroup {
+        CrmText(link.name, type = CrmType.Section)
+        CrmSeparator()
         CrmField("数量／人数", link.quantity, { change(link.copy(quantity = it)) }, KeyboardType.Number)
         CrmField("交易金额（元，可为 0）", link.amount, { change(link.copy(amount = it)) }, KeyboardType.Decimal)
         CrmField("客户备注", link.note, { change(link.copy(note = it)) }, singleLine = false)
@@ -192,7 +195,7 @@ internal fun LinkForm(repo: CrmRepository, id: Long, customerId: Long, back: () 
             if (current == null) CrmProblem("当前业务已不再关联这位客户。")
             else {
                 var draft by remember(current) { mutableStateOf(current) }
-                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp)) {
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(CrmDesign.gutter)) {
                     LinkFields(draft) { draft = it }
                     CrmSave("crm-save-link") { repo.saveLink(id, draft); back() }
                 }
@@ -206,23 +209,23 @@ private fun EligiblePicker(repo: CrmRepository, selected: List<OfflineLink>, clo
                            apply: (List<OfflineLink>) -> Unit) {
     var query by remember { mutableStateOf("") }
     val checked = remember { mutableStateMapOf<Long, OfflineLink>().apply { selected.forEach { put(it.customerId, it) } } }
-    AlertDialog(onDismissRequest = close, title = { Text("选择线下业务客户") }, text = {
+    AlertDialog(onDismissRequest = close, title = { CrmText("选择线下业务客户", type = CrmType.Section) }, text = {
         Column(Modifier.heightIn(max = 400.dp)) {
             CrmField("搜索客户", query, { query = it })
-            Text("已选 ${checked.size} 位 · 仅限实名且会员有效", Modifier.padding(vertical = 5.dp), style = MaterialTheme.typography.labelMedium)
+            CrmText("已选 ${checked.size} 位 · 仅限实名且会员有效", Modifier.padding(vertical = 5.dp), type = CrmType.Meta)
             CrmPages(query.trim(), "无符合条件的客户", load = { repo.customers(it, mapOf("keyword" to query.trim()), eligible = true) }) { c ->
                 val yes = checked.containsKey(c.id)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(yes, { value -> if (value) checked[c.id] = c.newLink() else checked.remove(c.id) }, Modifier.testTag("crm-select-customer-${c.id}"))
                     Column {
-                        Text(c.displayName)
-                        Text(c.username, style = MaterialTheme.typography.bodySmall)
+                        CrmText(c.displayName)
+                        CrmText(c.username, type = CrmType.Meta)
                     }
                 }
             }
         }
-    }, confirmButton = { TextButton({ apply(checked.values.sortedBy { it.name }) }, Modifier.testTag("crm-confirm-customer-selection")) { Text("确定") } },
-        dismissButton = { TextButton(close) { Text("取消") } })
+    }, confirmButton = { TextButton({ apply(checked.values.sortedBy { it.name }) }, Modifier.testTag("crm-confirm-customer-selection")) { CrmText("确定", type = CrmType.Action) } },
+        dismissButton = { TextButton(close) { CrmText("取消", type = CrmType.Action) } })
 }
 
 @Composable
@@ -231,7 +234,7 @@ private fun PeoplePicker(repo: CrmRepository, single: Boolean, initial: List<Lon
     var search by remember { mutableStateOf("") }
     var picked by remember { mutableStateOf(initial.toSet()) }
     var names by remember { mutableStateOf(emptyMap<Long, String>()) }
-    AlertDialog(onDismissRequest = close, title = { Text(if (single) "选择主要负责人" else "选择参与员工") },
+    AlertDialog(onDismissRequest = close, title = { CrmText(if (single) "选择主要负责人" else "选择参与员工", type = CrmType.Section) },
         text = {
             Column(Modifier.heightIn(max = 400.dp)) {
                 CrmField("搜索员工姓名", search, { search = it })
@@ -239,18 +242,18 @@ private fun PeoplePicker(repo: CrmRepository, single: Boolean, initial: List<Lon
                     LaunchedEffect(users) { names = users }
                     Column(Modifier.verticalScroll(rememberScrollState())) {
                         val visible = users.filterValues { it.contains(search.trim(), ignoreCase = true) }
-                        if (visible.isEmpty()) Text("没有找到员工", Modifier.padding(10.dp))
+                        if (visible.isEmpty()) CrmText("没有找到员工", Modifier.padding(10.dp))
                         visible.forEach { (id, label) ->
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (single) RadioButton(id in picked, { picked = setOf(id) }) else Checkbox(id in picked, { add ->
                                     picked = if (add) picked + id else picked - id
                                 })
-                                Text(label.ifBlank { "员工 #$id" })
+                                CrmText(label.ifBlank { "员工 #$id" })
                             }
                         }
                     }
                 }
             }
-        }, confirmButton = { TextButton({ apply(picked.toList(), names) }, enabled = !single || picked.size == 1) { Text("确定") } },
-        dismissButton = { TextButton(close) { Text("取消") } })
+        }, confirmButton = { TextButton({ apply(picked.toList(), names) }, enabled = !single || picked.size == 1) { CrmText("确定", type = CrmType.Action) } },
+        dismissButton = { TextButton(close) { CrmText("取消", type = CrmType.Action) } })
 }

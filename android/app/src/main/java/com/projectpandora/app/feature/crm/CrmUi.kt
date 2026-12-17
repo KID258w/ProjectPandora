@@ -4,6 +4,7 @@ import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -16,7 +17,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.google.gson.JsonObject
@@ -60,7 +62,7 @@ internal fun CrmScreen(repo: CrmRepository, canWrite: Boolean, onBack: () -> Uni
             "link" -> if (canWrite && first != null && second != null) LinkForm(repo, first, second, ::pop)
         }
         if (!canWrite && args.first() in setOf("order", "offline", "link")) {
-            CrmLayout("只读权限", ::pop) { Text("仅启用的创始人账号可以维护 CRM。", Modifier.padding(18.dp)) }
+            CrmLayout("只读权限", ::pop) { CrmText("仅启用的创始人账号可以维护 CRM。", Modifier.padding(18.dp)) }
         }
     }
 }
@@ -69,13 +71,15 @@ internal fun CrmScreen(repo: CrmRepository, canWrite: Boolean, onBack: () -> Uni
 internal fun CrmLayout(title: String, onBack: () -> Unit, actions: @Composable RowScope.() -> Unit = {}, content: @Composable ColumnScope.() -> Unit) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onBack) { Text("返回") }
-                Text(title, Modifier.weight(1f).padding(horizontal = 4.dp), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = CrmDesign.gutter, top = 10.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextButton(onClick = onBack, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                    CrmText("返回", type = CrmType.Action, maxLines = 1)
+                }
+                CrmText(title, Modifier.weight(1f), type = CrmType.Page, maxLines = 2)
                 actions()
             }
-            HorizontalDivider()
+            CrmSeparator()
             content()
         }
     }
@@ -83,9 +87,12 @@ internal fun CrmLayout(title: String, onBack: () -> Unit, actions: @Composable R
 
 @Composable
 internal fun CrmProblem(message: String, action: (() -> Unit)? = null) {
-    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(message, color = MaterialTheme.colorScheme.error)
-        if (action != null) OutlinedButton(onClick = action) { Text("重试") }
+    Surface(Modifier.fillMaxWidth().padding(horizontal = CrmDesign.gutter, vertical = 6.dp),
+        shape = CrmDesign.field, color = MaterialTheme.colorScheme.errorContainer) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            CrmText(message, type = CrmType.Detail, color = MaterialTheme.colorScheme.error)
+            if (action != null) CrmOutline("重试", action)
+        }
     }
 }
 
@@ -132,8 +139,8 @@ internal fun <T> CrmPages(
             when {
                 busy -> LinearProgressIndicator(Modifier.fillMaxWidth())
                 error.isNotBlank() -> CrmProblem(error) { retry++ }
-                more -> TextButton(onClick = { busy = true; requested++ }, Modifier.padding(horizontal = 12.dp)) { Text("加载更多") }
-                copies.isEmpty() -> Text(empty, Modifier.padding(18.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                more -> TextButton(onClick = { busy = true; requested++ }, Modifier.padding(horizontal = 12.dp)) { CrmText("加载更多", type = CrmType.Action) }
+                copies.isEmpty() -> CrmText(empty, Modifier.padding(18.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -142,13 +149,18 @@ internal fun <T> CrmPages(
 @Composable
 internal fun CrmRow(title: String, secondary: String = "", tag: String = "", open: (() -> Unit)? = null) {
     val click = if (open != null) Modifier.clickable(onClick = open) else Modifier
-    Column(Modifier.fillMaxWidth().then(click).then(if (tag.isNotBlank()) Modifier.testTag(tag) else Modifier)
-        .padding(horizontal = 18.dp, vertical = 13.dp)) {
-        Text(title, fontWeight = FontWeight.Medium)
-        if (secondary.isNotBlank()) Text(secondary, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+    Row(Modifier.fillMaxWidth().padding(horizontal = CrmDesign.gutter).clip(CrmDesign.group).then(click)
+        .then(if (tag.isNotBlank()) Modifier.testTag(tag) else Modifier).heightIn(min = 58.dp)
+        .padding(horizontal = 10.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            CrmText(title, type = CrmType.Section, maxLines = 2)
+            if (secondary.isNotBlank()) CrmText(secondary, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                type = CrmType.Meta, modifier = Modifier.padding(top = 4.dp), maxLines = 2)
+        }
+        if (open != null) CrmText("›", Modifier.padding(start = 8.dp), type = CrmType.Section,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
-    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+    CrmSeparator(Modifier.padding(horizontal = CrmDesign.gutter))
 }
 
 @Composable
@@ -156,18 +168,24 @@ internal fun CrmField(
     title: String, value: String, onValue: (String) -> Unit, type: KeyboardType = KeyboardType.Text,
     singleLine: Boolean = true,
 ) {
-    OutlinedTextField(value, onValue, modifier = Modifier.fillMaxWidth(), label = { Text(title) },
-        singleLine = singleLine, keyboardOptions = KeyboardOptions(keyboardType = type))
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        CrmText(title, type = CrmType.Detail, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        OutlinedTextField(value, onValue, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics {
+            contentDescription = title
+        }, shape = CrmDesign.field, textStyle = CrmInputStyle(),
+            colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = CrmDesign.controlOutline),
+            singleLine = singleLine, keyboardOptions = KeyboardOptions(keyboardType = type))
+    }
 }
 
 @Composable
 internal fun CrmChoice(label: String, value: String, choices: Map<String, String>, onSelect: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        OutlinedButton(onClick = { open = true }) { Text("$label：${choices[value] ?: "请选择"}") }
+        CrmOutline("$label：${choices[value] ?: "请选择"}  ▾", { open = true })
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             choices.forEach { (key, title) ->
-                DropdownMenuItem(text = { Text(title) }, onClick = { open = false; onSelect(key) })
+                DropdownMenuItem(text = { CrmText(title) }, onClick = { open = false; onSelect(key) })
             }
         }
     }
@@ -176,7 +194,7 @@ internal fun CrmChoice(label: String, value: String, choices: Map<String, String
 @Composable
 internal fun CrmDateField(label: String, value: String, onValue: (String) -> Unit, dateOnly: Boolean = false) {
     val context = LocalContext.current
-    OutlinedButton({
+    CrmOutline("$label：${value.ifBlank { "请选择" }}", {
         val c = Calendar.getInstance(businessTimeZone)
         val normalized = value.replace("-", "").replace(":", "").replace(" ", "")
         val y = normalized.take(4).toIntOrNull() ?: c.get(Calendar.YEAR)
@@ -189,7 +207,7 @@ internal fun CrmDateField(label: String, value: String, onValue: (String) -> Uni
             }, normalized.drop(8).take(2).toIntOrNull() ?: c.get(Calendar.HOUR_OF_DAY),
                 normalized.drop(10).take(2).toIntOrNull() ?: c.get(Calendar.MINUTE), true).show()
         }, y, m, d).show()
-    }) { Text("$label：${value.ifBlank { "请选择" }}") }
+    })
 }
 
 private val memberships = linkedMapOf("" to "全部", "member" to "会员", "non_member" to "非会员")
@@ -203,16 +221,16 @@ private fun CrmIndex(repo: CrmRepository, canWrite: Boolean, back: () -> Unit,
     var membership by rememberSaveable { mutableStateOf("") }
     var realName by rememberSaveable { mutableStateOf("") }
     CrmLayout("客户与业务", back, actions = {
-        if (canWrite && tab == 1) TextButton(onClick = create, Modifier.testTag("crm-new-business")) { Text("＋ 录入业务") }
+        if (canWrite && tab == 1) CrmPrimary("＋ 录入业务", create, Modifier.testTag("crm-new-business"))
     }) {
         SecondaryTabRow(selectedTabIndex = tab) {
-            Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("客户") })
-            Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("线下业务") })
+            Tab(selected = tab == 0, onClick = { tab = 0 }, text = { CrmText("客户", type = CrmType.Action) })
+            Tab(selected = tab == 1, onClick = { tab = 1 }, text = { CrmText("线下业务", type = CrmType.Action) })
         }
         if (tab == 0) {
-            Column(Modifier.padding(12.dp)) {
+            CrmGroup(Modifier.padding(horizontal = CrmDesign.gutter, vertical = 10.dp)) {
                 CrmField("搜索实名、商城用户名或收货手机号", search, { search = it })
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     CrmChoice("会员", membership, memberships) { membership = it }
                     CrmChoice("实名", realName, realNames) { realName = it }
                 }

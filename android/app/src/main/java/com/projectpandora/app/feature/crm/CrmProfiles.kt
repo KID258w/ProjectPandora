@@ -8,7 +8,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.google.gson.JsonObject
@@ -20,9 +19,9 @@ import kotlinx.coroutines.launch
 
 @Composable
 internal fun CrmFact(label: String, value: String) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(label, Modifier.width(110.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-        Text(value.ifBlank { "未记录" }, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        CrmText(label, Modifier.weight(.42f), color = MaterialTheme.colorScheme.onSurfaceVariant, type = CrmType.Detail)
+        CrmText(value.ifBlank { "未记录" }, Modifier.weight(.58f), type = CrmType.Detail)
     }
 }
 
@@ -36,34 +35,36 @@ internal fun CustomerProfile(repo: CrmRepository, id: Long, canWrite: Boolean, b
     var filter by remember { mutableStateOf(emptyMap<String, String>()) }
     var order by remember { mutableStateOf<JsonObject?>(null) }
     CrmLayout("客户档案", back, actions = {
-        if (canWrite) TextButton({ showRecord = true }, Modifier.testTag("crm-add-record")) { Text("录入新业务") }
+        if (canWrite) CrmPrimary("录入新业务", { showRecord = true }, Modifier.testTag("crm-add-record"))
     }) {
         CrmLoad(repo, id, load = { repo.getCustomer(id) }) { c ->
-            Column(Modifier.padding(horizontal = 18.dp, vertical = 6.dp)) {
+            CrmGroup(Modifier.padding(horizontal = CrmDesign.gutter, vertical = 10.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Column(Modifier.weight(1f).padding(top = 7.dp)) {
-                        Text(c.displayName, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                        Text(c.membershipLabel, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        CrmText(c.displayName, type = CrmType.Section)
+                        CrmText(c.membershipLabel, type = CrmType.Meta, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    TextButton({ profileExpanded = !profileExpanded }) { Text(if (profileExpanded) "收起资料" else "商城资料") }
+                    TextButton({ profileExpanded = !profileExpanded }) { CrmText(if (profileExpanded) "收起资料" else "商城资料", type = CrmType.Action) }
                 }
                 if (profileExpanded) {
-                    CrmFact("商城用户名", c.username)
-                    CrmFact("会员备注（实名）", c.realName)
-                    CrmFact("会员到期日", c.expires)
-                    CrmFact("会员权益已省", c.saved)
-                    CrmFact("活动参与次数", c.activityCount)
-                    CrmFact("未中奖次数", c.unwon)
+                    CrmSeparator()
+                    Column(Modifier.heightIn(max = 230.dp).verticalScroll(rememberScrollState())) {
+                        CrmFact("商城用户名", c.username)
+                        CrmFact("会员备注（实名）", c.realName)
+                        CrmFact("会员到期日", c.expires)
+                        CrmFact("会员权益已省", c.saved)
+                        CrmFact("活动参与次数", c.activityCount)
+                        CrmFact("未中奖次数", c.unwon)
+                    }
                 }
             }
             SecondaryTabRow(selectedTabIndex = tab) {
-                Tab(tab == 0, { tab = 0 }, text = { Text("线上订单") })
-                Tab(tab == 1, { tab = 1 }, text = { Text("线下业务与活动") })
+                Tab(tab == 0, { tab = 0 }, text = { CrmText("线上订单", type = CrmType.Action) })
+                Tab(tab == 1, { tab = 1 }, text = { CrmText("线下业务与活动", type = CrmType.Action) })
             }
             if (tab == 0) {
-                TextButton({ filterDialog = true }, Modifier.padding(start = 8.dp)) {
-                    Text(if (filter.values.any(String::isNotBlank)) "订单筛选（已启用）" else "搜索与筛选订单")
-                }
+                CrmOutline(if (filter.values.any(String::isNotBlank)) "订单筛选（已启用）" else "搜索与筛选订单",
+                    { filterDialog = true }, Modifier.padding(horizontal = CrmDesign.gutter, vertical = 8.dp))
                 CrmPages(filter, "没有找到订单", load = { repo.orders(id, it, filter) }) { row ->
                     CrmRow(row.string("order_number"), listOf(row.string("goods_info"), row.string("order_amount").takeIf(String::isNotBlank)?.let { "¥$it" }.orEmpty())
                         .filter(String::isNotBlank).joinToString(" · ")) { order = row }
@@ -78,21 +79,21 @@ internal fun CustomerProfile(repo: CrmRepository, id: Long, canWrite: Boolean, b
                 }
             }
             if (showRecord && canWrite) AlertDialog(
-                onDismissRequest = { showRecord = false }, title = { Text("为 ${c.displayName} 录入") },
+                onDismissRequest = { showRecord = false }, title = { CrmText("为 ${c.displayName} 录入", type = CrmType.Section) },
                 text = {
                     Column {
-                        Text("客户从当前档案关联。")
-                        TextButton({ showRecord = false; online() }, Modifier.testTag("crm-add-order")) { Text("线上订单") }
-                        TextButton({ showRecord = false; offline() }, Modifier.testTag("crm-add-single-offline"), enabled = c.eligible) { Text("线下业务与活动") }
-                        if (!c.eligible) Text("新增线下业务需已实名且会员有效。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        CrmText("客户从当前档案关联。")
+                        TextButton({ showRecord = false; online() }, Modifier.testTag("crm-add-order")) { CrmText("线上订单") }
+                        TextButton({ showRecord = false; offline() }, Modifier.testTag("crm-add-single-offline"), enabled = c.eligible) { CrmText("线下业务与活动") }
+                        if (!c.eligible) CrmText("新增线下业务需已实名且会员有效。", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                }, confirmButton = { TextButton({ showRecord = false }) { Text("取消") } },
+                }, confirmButton = { TextButton({ showRecord = false }) { CrmText("取消", type = CrmType.Action) } },
             )
         }
     }
     if (filterDialog) OrderFilters(filter, { filterDialog = false }) { filter = it; filterDialog = false }
     order?.let { item ->
-        AlertDialog(onDismissRequest = { order = null }, title = { Text("订单 ${item.string("order_number")}") },
+        AlertDialog(onDismissRequest = { order = null }, title = { CrmText("订单 ${item.string("order_number")}") },
             text = {
                 Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
                     val fields = listOf("系统序号" to item.string("id"), "商品信息" to item.string("goods_info"),
@@ -105,7 +106,7 @@ internal fun CustomerProfile(repo: CrmRepository, id: Long, canWrite: Boolean, b
                         "快递单号" to item.string("tracking_number"))
                     fields.forEach { (title, value) -> CrmFact(title, value) }
                 }
-            }, confirmButton = { TextButton({ order = null }) { Text("关闭") } })
+            }, confirmButton = { TextButton({ order = null }) { CrmText("关闭", type = CrmType.Action) } })
     }
 }
 
@@ -119,7 +120,7 @@ private fun OrderFilters(current: Map<String, String>, close: () -> Unit, apply:
     var from by remember { mutableStateOf(current["ordered_from"].orEmpty().take(10)) }
     var to by remember { mutableStateOf(current["ordered_to"].orEmpty().take(10)) }
     var error by remember { mutableStateOf("") }
-    AlertDialog(onDismissRequest = close, title = { Text("订单筛选") }, text = {
+    AlertDialog(onDismissRequest = close, title = { CrmText("订单筛选", type = CrmType.Section) }, text = {
         Column(Modifier.heightIn(max = 470.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             CrmField("订单编号、商品信息或交易单号", keyword, { keyword = it })
             CrmChoice("订单状态", status, mapOf("" to "全部") + orderStates) { status = it }
@@ -140,8 +141,8 @@ private fun OrderFilters(current: Map<String, String>, close: () -> Unit, apply:
                 apply(mapOf("keyword" to keyword.trim(), "order_status" to status, "payment_status" to payment,
                     "amount_min" to lo, "amount_max" to hi, "ordered_from" to from, "ordered_to" to to))
             } catch (e: IllegalArgumentException) { error = e.message.orEmpty() }
-        }) { Text("应用") }
-    }, dismissButton = { TextButton({ apply(emptyMap()) }) { Text("重置") }; TextButton(close) { Text("取消") } })
+        }) { CrmText("应用", type = CrmType.Action) }
+    }, dismissButton = { TextButton({ apply(emptyMap()) }) { CrmText("重置", type = CrmType.Action) }; TextButton(close) { CrmText("取消", type = CrmType.Action) } })
 }
 
 @Composable
@@ -155,30 +156,34 @@ internal fun BusinessProfile(repo: CrmRepository, id: Long, customerId: Long?, c
             var busy by remember { mutableStateOf(false) }
             var error by remember { mutableStateOf("") }
             val coroutine = rememberCoroutineScope()
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                Text(row.string("name"), style = MaterialTheme.typography.titleLarge)
-                Text(businessSummary(row), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                val owner = row.obj("primary_responsible")?.string("display_name").orEmpty()
-                    .ifBlank { row.string("primary_responsible_name").ifBlank { row.string("primary_responsible_id") } }
-                CrmFact("主要负责人", owner)
-                val participants = row.array("participants").map { it.string("display_name").ifBlank { it.obj("user")?.string("display_name").orEmpty() } }
-                CrmFact("参与员工", participants.filter(String::isNotBlank).joinToString("、"))
-                CrmFact("业务说明", row.string("description"))
-                HorizontalDivider()
-                Text(if (customerId == null) "关联客户（${links.size}）" else "当前客户明细", fontWeight = FontWeight.SemiBold)
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(CrmDesign.gutter),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                CrmGroup {
+                    CrmText(row.string("name"), type = CrmType.Section)
+                    CrmText(businessSummary(row), type = CrmType.Meta, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val owner = row.obj("primary_responsible")?.string("display_name").orEmpty()
+                        .ifBlank { row.string("primary_responsible_name").ifBlank { row.string("primary_responsible_id") } }
+                    CrmFact("主要负责人", owner)
+                    val participants = row.array("participants").map { it.string("display_name").ifBlank { it.obj("user")?.string("display_name").orEmpty() } }
+                    CrmFact("参与员工", participants.filter(String::isNotBlank).joinToString("、"))
+                    CrmFact("业务说明", row.string("description"))
+                }
+                CrmText(if (customerId == null) "关联客户（${links.size}）" else "当前客户明细", type = CrmType.Section)
                 shown.forEach {
-                    Text(it.name, fontWeight = FontWeight.Medium)
-                    CrmFact("数量／人数", it.quantity); CrmFact("交易金额", it.amount); CrmFact("备注", it.note)
-                    HorizontalDivider()
+                    CrmGroup {
+                        CrmText(it.name, type = CrmType.Section)
+                        CrmSeparator()
+                        CrmFact("数量／人数", it.quantity)
+                        CrmFact("交易金额", it.amount)
+                        CrmFact("备注", it.note)
+                    }
                 }
                 if (scope != EditScope.NONE && links.isNotEmpty()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(if (scope == EditScope.LINK) editLink else edit, enabled = !busy) {
-                            Text(if (scope == EditScope.LINK) "编辑本客户明细" else "编辑业务")
-                        }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CrmOutline(if (scope == EditScope.LINK) "编辑本客户明细" else "编辑业务",
+                            if (scope == EditScope.LINK) editLink else edit, enabled = !busy)
                         TextButton({ ask = true }, Modifier.testTag("crm-delete-scope"), enabled = !busy) {
-                            Text(if (scope == EditScope.LINK) "移除本客户关联" else "删除整条业务", color = MaterialTheme.colorScheme.error)
+                            CrmText(if (scope == EditScope.LINK) "移除本客户关联" else "删除整条业务", type = CrmType.Action, color = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
@@ -186,8 +191,8 @@ internal fun BusinessProfile(repo: CrmRepository, id: Long, customerId: Long?, c
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
             if (ask) AlertDialog(onDismissRequest = { ask = false },
-                title = { Text(if (scope == EditScope.LINK) "移除当前客户关联？" else "删除整条业务？") },
-                text = { Text(if (scope == EditScope.LINK) "仅移除当前客户的业务明细和关联，其他客户的记录会保留。"
+                title = { CrmText(if (scope == EditScope.LINK) "移除当前客户关联？" else "删除整条业务？", type = CrmType.Section) },
+                text = { CrmText(if (scope == EditScope.LINK) "仅移除当前客户的业务明细和关联，其他客户的记录会保留。"
                     else "将永久删除此业务和关联的 ${links.size} 位客户的业务明细，不会删除客户档案。") },
                 confirmButton = { TextButton({ ask = false; busy = true; error = ""; coroutine.launch {
                     try {
@@ -195,8 +200,8 @@ internal fun BusinessProfile(repo: CrmRepository, id: Long, customerId: Long?, c
                         else if (scope == EditScope.WHOLE) repo.deleteBusiness(id)
                         back()
                     } catch (e: Exception) { error = e.crmMessage() } finally { busy = false }
-                } }, enabled = !busy) { Text("确认", color = MaterialTheme.colorScheme.error) } },
-                dismissButton = { TextButton({ ask = false }) { Text("取消") } })
+                } }, enabled = !busy) { CrmText("确认", type = CrmType.Action, color = MaterialTheme.colorScheme.error) } },
+                dismissButton = { TextButton({ ask = false }) { CrmText("取消", type = CrmType.Action) } })
         }
     }
 }
