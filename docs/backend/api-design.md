@@ -3597,3 +3597,74 @@ AI 聊天附件使用第 3.6 节所列 AI 专用上传路由和独立归属记�
 ## 7. 与 Swagger 的关系
 
 本设计稿包含已实现接口和仍在讨论中的接口；已实现的业务附件路由已在 DRF View/Serializer 上补充中文 `summary`、`description`、参数和响应 Schema，并出现在 `/api/docs/`。其他未实现路径不代表 Swagger 已提供。使用步骤见 [`swagger-guide.md`](../cooperate/swagger-guide.md)。
+
+## CRM 客户、线上订单与线下业务（OpenSpec `customer-order-crm`，设计草案）
+
+以下接口是 CRM 首期开发契约草案，尚未实现，需在实现后同步到 Swagger。Web 端沿用现有管理端认证、授权和审计规则；不额外按 App 创始人角色判断。App 端客户和业务数据对所有已认证业务账号可读；所有新增、修改、删除接口由后端检查当前账号为启用的创始人。其他 App 业务账号的客户端隐藏写入入口，直接调用写接口仍返回 `403`。
+
+### Web 管理端 CRM
+
+| 方法与路径 | 用途 / 主要权限 |
+|---|---|
+| `GET /api/v1/admin/crm/customers/` | 分页客户列表；现有管理员权限 |
+| `GET /api/v1/admin/crm/customers/{customer_id}/` | 客户会员资料详情；现有管理员权限 |
+| `PATCH /api/v1/admin/crm/customers/{customer_id}/` | 修改客户可编辑资料；商城用户名作为匹配键，不允许直接修改；现有管理员权限 |
+| `DELETE /api/v1/admin/crm/customers/{customer_id}/` | 永久删除客户、线上订单及其线下业务关联；共享业务保留给其他客户；现有管理员权限 |
+| `GET /api/v1/admin/crm/customers/{customer_id}/orders/` | 客户线上订单分页、关键词查询和筛选；现有管理员权限 |
+| `GET /api/v1/admin/crm/orders/{order_id}/` | 读取线上订单；现有管理员权限 |
+| `PATCH /api/v1/admin/crm/orders/{order_id}/` | 修改线上订单；现有管理员权限 |
+| `DELETE /api/v1/admin/crm/orders/{order_id}/` | 永久删除线上订单；现有管理员权限 |
+| `POST /api/v1/admin/crm/orders/import/` | 以 `multipart/form-data` 上传商城 Excel 并导入；现有管理员权限 |
+
+客户列表参数：`keyword` 匹配实名、商城用户名及其线上订单收件手机号；`membership=all|member|non_member`（`member` 包含已过期会员）；`real_name=all|verified|unverified`；支持 `page`、`page_size`。默认已实名客户优先，再按显示名、ID 稳定排序。客户响应包含商城用户名、实名、会员到期日、会员已省金额、活动参与次数、未中奖次数和 `membership_status`（`active`、`expired`、`none`）。会员有效期截止日当天仍有效。
+
+线上订单列表参数：`keyword` 匹配订单编号、商品信息或交易单号；`order_status=normal|abnormal`；`payment_status=paid|unpaid`；`amount_min`、`amount_max`；`ordered_from`、`ordered_to`。金额边界和下单时间边界均包含。订单响应包含序号（系统订单 ID）、订单编号、收货人、手机号、收货地址、交易单号、快递公司、快递单号、商品信息、订单金额、实付金额、简化订单状态、支付状态和下单时间。
+
+导入请求使用字段 `file`。正常响应包括 `total_rows`、`created_customers`、`updated_customers`、`created_orders`、`updated_orders`、`skipped_rows` 和 `row_errors: [{row, order_number, field, message}]`。按用户名称精确匹配客户；每个有效行代表一笔订单；订单编号全局去重并更新；同一文件重复编号由最后一条有效行胜出。可识别的无效数据行在结果中列出，其余有效行可成功处理；无法解析或不符合模板结构的工作簿整体返回 `400`。首轮接入须使用实际导出文件核验列名、原始状态值、日期格式和会员字段空值规则。
+
+Web 客户资料 PATCH 仅接受实名、会员到期日、已省金额、活动参与次数和未中奖次数。来自 Excel 的字段在后续导入时以最新商城数据为准；商城用户名是外部匹配键，不通过普通编辑修改。客户不能通过 Web 手工新建，首次建档由 Excel 导入产生。
+
+### Android App CRM
+
+| 方法与路径 | 用途 / 主要权限 |
+|---|---|
+| `GET /api/v1/app/crm/customers/` | 分页客户列表及搜索/筛选；所有业务账号可读 |
+| `GET /api/v1/app/crm/customers/{customer_id}/` | 客户会员资料；所有业务账号可读 |
+| `GET /api/v1/app/crm/customers/{customer_id}/orders/` | 查看该客户线上订单；所有业务账号可读 |
+| `POST /api/v1/app/crm/customers/{customer_id}/orders/` | 为当前客户单条录入线上订单；仅创始人 |
+| `GET /api/v1/app/crm/customers/{customer_id}/offline-businesses/` | 查看该客户关联的线下业务及客户明细；所有业务账号可读 |
+| `GET /api/v1/app/crm/offline-businesses/` | 分页查看全部线下业务；所有业务账号可读 |
+| `POST /api/v1/app/crm/offline-businesses/` | 新建一条线下业务并关联一位或多位客户；仅创始人 |
+| `GET /api/v1/app/crm/offline-businesses/{business_id}/` | 查看共享业务信息和逐客户明细；所有业务账号可读 |
+| `PATCH /api/v1/app/crm/offline-businesses/{business_id}/` | 修改共享业务信息及客户明细集合；仅创始人 |
+| `DELETE /api/v1/app/crm/offline-businesses/{business_id}/` | 从业务列表删除整条业务及全部客户关联；单客户业务也可从该客户档案调用此接口删除；仅创始人 |
+| `PATCH /api/v1/app/crm/offline-businesses/{business_id}/customers/{customer_id}/` | 修改该客户的数量/人数、金额或备注；仅创始人 |
+| `DELETE /api/v1/app/crm/offline-businesses/{business_id}/customers/{customer_id}/` | 多客户业务中只移除该客户关联；仅创始人 |
+| `GET /api/v1/app/crm/eligible-customers/?keyword=...` | 搜索实名且会员有效的客户供线下业务表单选择；所有业务账号可读 |
+
+App 客户列表使用与 Web 相同的关键词、会员和实名筛选及实名优先排序。客户详情订单筛选复用 Web 的订单参数。App 不提供客户创建、客户 Excel 导入、Web 订单批量维护或线下业务付款状态。
+
+线上订单 POST 的客户 ID 由路径确定，不接受正文覆盖。必填字段为 `order_number`、`goods_info`、`order_amount`、`paid_amount`、`order_status`、`payment_status`、`ordered_at`；交易单号、收件人与物流信息可空。金额不得为负；重复订单号返回 `409`。
+
+线下业务 POST/PATCH 的共享字段为：
+
+```json
+{
+  "business_type": "enterprise_visit",
+  "name": "企业参访交流",
+  "occurred_at": "2026-12-16T14:00:00+08:00",
+  "primary_responsible_id": 15,
+  "participant_ids": [15, 23],
+  "description": "参访与交流说明",
+  "customer_details": [
+    {"customer_id": 301, "quantity": 1, "amount": "1200.00", "note": "客户备注"},
+    {"customer_id": 302, "quantity": 2, "amount": "0.00", "note": "客户备注"}
+  ]
+}
+```
+
+`business_type` 的值为 `performance_ticket`、`private_banquet`、`enterprise_visit`、`salon`、`other`。创建前服务端逐一校验客户实名和会员有效期。客户档案入口只提交当前客户一行，业务列表入口提交已搜索并多选的客户。`quantity` 为正整数；金额为非负十进制数。修改共享字段更新所有关联客户所见的信息；逐客户 PATCH 仅修改该客户行。多客户业务在客户档案移除单个关联；单客户业务可从档案删除整条业务。整条删除前由 App 显示影响客户数；删最后一位客户关联时服务端清理无关联业务。
+
+客户删除为物理删除。Web 确认界面说明将删除会员资料、该客户线上订单和其线下业务关系；删除后若共享业务仍有其他客户，保留共享业务及其他客户明细。后续 Excel 再出现该商城用户名时，按新客户建档。
+
+错误约定：字段或 Excel 行校验错误返回 `400`；未认证返回 `401`；非创始人调用 App 写接口返回 `403`；资源不存在或关联不可见返回 `404`；重复的 App 手工订单编号返回 `409`。全部 CRM API 使用本文件第 5 节的通用 JSON 响应外壳。
