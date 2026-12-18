@@ -61,6 +61,9 @@ jobs:
       - name: 自动化测试
         run: python manage.py test --verbosity 2
 
+      - name: CRM 线下业务测试
+        run: python manage.py test apps.crm_offline --settings=config.crm_contract_test_settings --verbosity 2
+
       # 结果与本地复现命令一起显示在 PR 页面的 Checks → Summary 里
       - name: 本地复现命令
         if: always()
@@ -76,6 +79,7 @@ jobs:
             echo "python manage.py makemigrations --check --dry-run"
             echo "python manage.py migrate"
             echo "python manage.py test --verbosity 2"
+            echo "python manage.py test apps.crm_offline --settings=config.crm_contract_test_settings --verbosity 2"
             echo '```'
             echo ""
             echo "排查说明见 docs/cicd/pr-check-workflow.md"

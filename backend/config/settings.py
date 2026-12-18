@@ -54,6 +54,11 @@ INSTALLED_APPS = [
     "apps.home.apps.HomeConfig",
 ]
 
+CRM_OFFLINE_APP = "apps.crm_offline.apps.CrmOfflineConfig"
+# The offline migration requires the customer app delivered by the CRM orders PR.
+if any(app == "apps.crm" or app.startswith("apps.crm.apps.") for app in INSTALLED_APPS):
+    INSTALLED_APPS.append(CRM_OFFLINE_APP)
+
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "corsheaders.middleware.CorsMiddleware",

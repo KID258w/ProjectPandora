@@ -1,13 +1,13 @@
 # Tasks
 
-Issue: to be created after this OpenSpec and API/database design are reviewed.
+Issue: [#73](https://github.com/KID258w/ProjectPandora/issues/73).
 
 ## 1. Backend CRM data and services
 
 - [ ] 1.1 Add CRM customer, online order, offline business, and customer-link models and migrations with unique order number, unique mall username, non-negative amount checks, foreign-key behavior, and query indexes.
 - [ ] 1.2 Implement Excel header validation, row parsing, account matching/customer creation, order upsert, member-profile update, duplicate-row handling, and row-level result reporting.
 - [ ] 1.3 Implement customer and online-order serializers/services, server-side list search and filters, CRUD, and deletion behavior.
-- [ ] 1.4 Implement offline business creation/edit/delete and customer-specific relation edit/removal with transactional eligibility checks and orphan cleanup.
+- [x] 1.4 Implement offline business creation/edit/delete and customer-specific relation edit/removal with transactional eligibility checks and orphan cleanup.
 - [ ] 1.5 Add Web endpoints using existing administrator auth/permissions and App read/write endpoints with founder-only mutation enforcement.
 - [ ] 1.6 Add backend verification for import successes/errors, unique order conflicts, membership eligibility, relationship scope, physical deletion, and App role authorization.
 
