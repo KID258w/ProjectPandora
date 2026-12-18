@@ -33,7 +33,7 @@ onMounted(loadAdmin)
       </div>
 
       <div class="menu-caption">管理</div>
-      <el-menu :default-active="route.path" :default-openeds="route.path.startsWith('/system/') ? ['system'] : []" router class="side-menu">
+      <el-menu :default-active="route.path" :default-openeds="route.path.startsWith('/system/') ? ['system'] : route.path.startsWith('/crm/') ? ['crm'] : []" router class="side-menu">
         <el-menu-item index="/dashboard">
           <span class="menu-symbol">总</span>
           <span>工作台</span>
@@ -47,6 +47,13 @@ onMounted(loadAdmin)
           <el-menu-item index="/organization/teams">团队管理</el-menu-item>
           <el-menu-item index="/organization/users">用户管理</el-menu-item>
           <el-menu-item index="/organization/roles">角色与权限</el-menu-item>
+        </el-sub-menu>
+        <el-sub-menu index="crm">
+          <template #title>
+            <span class="menu-symbol">客</span>
+            <span>客户</span>
+          </template>
+          <el-menu-item index="/crm/customers">客户信息查看</el-menu-item>
         </el-sub-menu>
         <el-menu-item index="/company-items">
           <span class="menu-symbol">事</span>
