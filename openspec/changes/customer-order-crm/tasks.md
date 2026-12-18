@@ -13,10 +13,11 @@ Issue: [#73](https://github.com/KID258w/ProjectPandora/issues/73).
 
 ## 2. Web administration console
 
-- [ ] 2.1 Add the customer navigation group and customer information list with name/username/phone search, membership and real-name filters, and verified-customer-first ordering.
-- [ ] 2.2 Implement customer details with imported mall profile information and a searchable/filterable online order list.
-- [ ] 2.3 Implement Excel import feedback including processed counts and source-row validation errors.
-- [ ] 2.4 Implement customer and online-order edit/delete flows with clear cascade warnings, following existing Web administrator permissions and presentation patterns.
+- [x] 2.1 Add the customer navigation group and customer information list with name/username/phone search, membership and real-name filters, and verified-customer-first ordering.
+- [x] 2.2 Implement customer details with imported mall profile information and a searchable/filterable online order list.
+- [x] 2.3 Implement Excel import feedback including processed counts and source-row validation errors.
+- [x] 2.4 Implement customer and online-order edit/delete flows with clear cascade warnings, following existing Web administrator permissions and presentation patterns.
+  - Web evidence: `docs/test/msy-issue73-web-report.md`; 11 Chromium UI checks with a mocked API, 10 CRM helper tests/regression tests, and production build passed.
 
 ## 3. Android CRM
 
