@@ -109,6 +109,7 @@ fun ViewsScreen(
     memberId: Long = 0L,
     memberName: String = "",
     onBackToMember: (() -> Unit)? = null,
+    onOpenCrm: (() -> Unit)? = null,
 ) {
     val viewingMember = memberId != 0L
     var mode by rememberSaveable { mutableStateOf("月") }
@@ -159,6 +160,10 @@ fun ViewsScreen(
             if (canViewOrganization) {
                 Spacer(Modifier.width(6.dp))
                 ViewHeaderAction("组织关系", "organization-relationships-entry", onOpenOrganization)
+            }
+            if (!viewingMember && onOpenCrm != null) {
+                Spacer(Modifier.width(6.dp))
+                ViewHeaderAction("客户与业务", "crm-entry", onOpenCrm)
             }
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp).background(Color(0xffF5F5F3), RoundedCornerShape(12.dp)).padding(3.dp)) {
