@@ -140,6 +140,7 @@ class AdminAuditLog(models.Model):
         TEAMS = "teams", "团队"
         COMPANY_ITEMS = "company_items", "公司重要事项"
         EMPLOYEE_CONTRACTS = "employee_contracts", "员工合同"
+        CRM = "crm", "CRM 客户与订单"
 
     class Result(models.TextChoices):
         SUCCESS = "success", "成功"

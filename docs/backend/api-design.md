@@ -3598,9 +3598,9 @@ AI 聊天附件使用第 3.6 节所列 AI 专用上传路由和独立归属记�
 
 本设计稿包含已实现接口和仍在讨论中的接口；已实现的业务附件路由已在 DRF View/Serializer 上补充中文 `summary`、`description`、参数和响应 Schema，并出现在 `/api/docs/`。其他未实现路径不代表 Swagger 已提供。使用步骤见 [`swagger-guide.md`](../cooperate/swagger-guide.md)。
 
-## CRM 客户、线上订单与线下业务（OpenSpec `customer-order-crm`，设计草案）
+## CRM 客户、线上订单与线下业务（OpenSpec `customer-order-crm`）
 
-客户和线上订单接口由后端 PR 1 实现。正式客户应用注册到 Django 后，线下业务模块、路由和 Swagger 会随其一起加载。正式客户应用合入前，可在 `backend` 下运行 `python manage.py test apps.crm_offline --settings=config.crm_contract_test_settings`，使用隔离的客户模型验证线下业务。Web 端沿用现有管理端认证、授权和审计规则。App 端客户和业务数据对所有已认证业务账号可读，新增、修改、删除要求账号为启用的创始人。其他 App 业务账号直接调用写接口返回 `403`。
+以下接口是 CRM 首期接口契约。**后端 PR 1**（CRM 客户、线上订单、商城 Excel 导入、Web 客户及订单 API、App 客户/订单读取与单条线上订单录入）已实现并同步到 `/api/docs/` Swagger；线下业务相关接口由后端 PR 2 实现。Web 端沿用现有管理端认证、授权和审计规则；不额外按 App 创始人角色判断。App 端客户和业务数据对所有已认证业务账号可读；所有新增、修改、删除接口由后端检查当前账号为启用的创始人。其他 App 业务账号的客户端隐藏写入入口，直接调用写接口仍返回 `403`。
 
 ### Web 管理端 CRM
 
@@ -3616,11 +3616,13 @@ AI 聊天附件使用第 3.6 节所列 AI 专用上传路由和独立归属记�
 | `DELETE /api/v1/admin/crm/orders/{order_id}/` | 永久删除线上订单；现有管理员权限 |
 | `POST /api/v1/admin/crm/orders/import/` | 以 `multipart/form-data` 上传商城 Excel 并导入；现有管理员权限 |
 
-客户列表参数：`keyword` 匹配实名、商城用户名及其线上订单收件手机号；`membership=all|member|non_member`（`member` 包含已过期会员）；`real_name=all|verified|unverified`；支持 `page`、`page_size`。默认已实名客户优先，再按显示名、ID 稳定排序。客户响应包含商城用户名、实名、会员到期日、会员已省金额、活动参与次数、未中奖次数和 `membership_status`（`active`、`expired`、`none`）。会员有效期截止日当天仍有效。
+客户列表参数：`keyword` 匹配实名、商城用户名及其线上订单收件手机号；`membership=all|member|non_member`（`member` 包含已过期会员）；`real_name=all|verified|unverified`；支持 `page`、`page_size`。非法筛选值返回 `400`。默认已实名客户优先，再按显示名（实名，否则商城用户名）、ID 稳定排序。客户响应包含商城用户名 `mall_username`、实名 `real_name`、显示名 `display_name`、会员到期日、会员已省金额、活动参与次数、未中奖次数、`profile_imported_at`、`membership_status`（`active`、`expired`、`none`）和创建/更新时间；`member_saved_amount` 等金额响应为两位小数字符串。会员有效期按 `Asia/Shanghai` 当天比较，截止日当天仍有效。
 
-线上订单列表参数：`keyword` 匹配订单编号、商品信息或交易单号；`order_status=normal|abnormal`；`payment_status=paid|unpaid`；`amount_min`、`amount_max`；`ordered_from`、`ordered_to`。金额边界和下单时间边界均包含。订单响应包含序号（系统订单 ID）、订单编号、收货人、手机号、收货地址、交易单号、快递公司、快递单号、商品信息、订单金额、实付金额、简化订单状态、支付状态和下单时间。
+线上订单列表参数：`keyword` 匹配订单编号、商品信息或交易单号；`order_status=normal|abnormal`；`payment_status=paid|unpaid`；`amount_min`、`amount_max` 按 `order_amount`（订单金额）过滤；`ordered_from`、`ordered_to` 支持 ISO 8601 日期或带时区时间，仅日期时起始取当天 00:00:00、结束取当天 23:59:59.999999（`Asia/Shanghai`）。金额和下单时间边界均包含；非法参数或倒置范围返回 `400`。订单默认按 `ordered_at`、ID 倒序。订单响应包含序号（系统订单 ID）、客户 ID、订单编号、收货人、手机号、收货地址、交易单号、快递公司、快递单号、商品信息、订单金额、实付金额、简化订单状态、支付状态、下单时间和创建/更新时间。
 
-导入请求使用字段 `file`。正常响应包括 `total_rows`、`created_customers`、`updated_customers`、`created_orders`、`updated_orders`、`skipped_rows` 和 `row_errors: [{row, order_number, field, message}]`。按用户名称精确匹配客户；每个有效行代表一笔订单；订单编号全局去重并更新；同一文件重复编号由最后一条有效行胜出。可识别的无效数据行在结果中列出，其余有效行可成功处理；无法解析或不符合模板结构的工作簿整体返回 `400`。首轮接入须使用实际导出文件核验列名、原始状态值、日期格式和会员字段空值规则。
+导入请求使用字段 `file`，当前实现接受商城导出的 `.xlsx` 工作簿（`openpyxl` 读取，无法解析或旧式 `.xls` 整体返回 `400`）。表头必须包含：`用户名称`、`订单编号`、`商品信息`、`订单金额`、`实付金额`、`订单状态`、`支付状态`、`下单时间`；可选列包括 `会员备注`、`会员到期日`、`会员权益已省金额`、`活动参与次数`、`未中奖次数`、`收货人`、`手机号`、`收货地址`、`交易单号`、`快递公司`、`快递单号`，模板的 `序号` 列忽略、响应序号使用系统订单 ID。空行不计入 `total_rows`。正常响应（`200`）包括 `total_rows`、`created_customers`、`updated_customers`、`created_orders`、`updated_orders`、`skipped_rows` 和 `row_errors: [{row, order_number, field, message}]`；`row` 为 Excel 行号（表头为第 1 行），`field` 使用接口字段名中文消息说明原因；每行最多返回一条错误，其余有效行继续处理。`skipped_rows` 为同一文件内被后出现的有效同订单编号行覆盖的较早有效行；重复编号以最后一条有效行为准，后出现的无效行不覆盖前面的有效行。按用户名称去除首尾空白后精确匹配客户，找不到时自动建档；客户资料以最新导入有效行快照为准，空会员列在携带资料的新快照中会清空旧值；导入不删除文件中未出现的历史订单。订单编号全局唯一，已存在则更新（可将订单重新归属到本行匹配的客户）。导入与手动修改的管理端操作写入 `AdminAuditLog` 的 `crm` 模块，审计只保存统计与对账字段，不保存手机号、地址或完整导入行。
+
+状态映射：订单状态 `正常`/`normal`/`已完成`/`完成`/`交易完成`/`交易成功`/`已发货`/`已收货`/`待发货`/`待收货`/`处理中`/`待付款`/`等待付款` → `normal`；`异常`/`abnormal`/`已取消`/`取消`/`已关闭`/`关闭`/`交易关闭`/`已退款`/`退款`/`退款成功`/`售后`/`售后中`/`失败` → `abnormal`。支付状态 `已支付`/`paid`/`支付成功`/`付款成功`/`已付款` → `paid`；`未支付`/`unpaid`/`待支付`/`未付款`/`待付款`/`等待付款`/`支付失败`/`失败`/`已退款`/`退款`/`refunded` → `unpaid`。无法识别的状态使该数据行无效。金额解析去除常见货币符号/千分位后校验非负、最多两位小数；下单时间支持 Excel 日期单元格、ISO 8601 及常见 `YYYY-MM-DD HH:mm[:ss]` 格式，无时区时按 `Asia/Shanghai` 解释。
 
 Web 客户资料 PATCH 仅接受实名、会员到期日、已省金额、活动参与次数和未中奖次数。来自 Excel 的字段在后续导入时以最新商城数据为准；商城用户名是外部匹配键，不通过普通编辑修改。客户不能通过 Web 手工新建，首次建档由 Excel 导入产生。
 
@@ -3645,7 +3647,7 @@ Web 客户资料 PATCH 仅接受实名、会员到期日、已省金额、活动
 
 App 客户列表使用与 Web 相同的关键词、会员和实名筛选及实名优先排序。客户详情订单筛选复用 Web 的订单参数。App 不提供客户创建、客户 Excel 导入、Web 订单批量维护或线下业务付款状态。
 
-线上订单 POST 的客户 ID 由路径确定，不接受正文覆盖。必填字段为 `order_number`、`goods_info`、`order_amount`、`paid_amount`、`order_status`、`payment_status`、`ordered_at`；交易单号、收件人与物流信息可空。金额不得为负；重复订单号返回 `409`。
+线上订单 POST 的客户 ID 由路径确定，不接受正文覆盖（未知字段返回 `400`）。必填字段为 `order_number`、`goods_info`、`order_amount`、`paid_amount`、`order_status`、`payment_status`、`ordered_at`；交易单号、收件人与物流信息可空，空字符串规范化为 `null`。金额不得为负；App 手工录入重复订单号返回 `409`，不创建重复订单；订单全局唯一约束跨客户生效。App 录入成功后写入 App 操作审计 `crm` 模块，只保存对账字段，不保存收货人、手机号、地址与物流值。Web 线上订单 PATCH 可修正订单字段并同样校验订单编号唯一（重复时为字段校验 `400`）。
 
 线下业务 POST/PATCH 的共享字段为：
 
@@ -3670,6 +3672,8 @@ App 客户列表使用与 Web 相同的关键词、会员和实名筛选及实�
 
 修改共享字段会更新所有关联客户所见的信息。整条 PATCH 省略 `customer_details` 时保留现有关联；提交该字段时按非空集合替换，校验新增客户，已有客户即使会员已过期也可编辑或保留。逐客户 PATCH 只更新该客户明细。两个 DELETE 接口成功时均返回 `204`，无响应体。
 
-客户删除为物理删除。Web 确认界面说明将删除会员资料、该客户线上订单和其线下业务关系；删除后若共享业务仍有其他客户，保留共享业务及其他客户明细。后续 Excel 再出现该商城用户名时，按新客户建档。
+客户删除为物理删除。Web 确认界面说明将删除会员资料、该客户线上订单和其线下业务关系；删除后若共享业务仍有其他客户，保留共享业务及其他客户明细。后续 Excel 再出现该商城用户名时，按新客户建档。当前后端 PR 1 的客户删除事务会级联删除其线上订单；离线业务关联的清理由后端 PR 2 实现。
+
+Web 端所有 CRM 客户/订单写操作（导入、客户修改/删除、订单修改/删除）写入 `AdminAuditLog` 的 `crm` 模块；App 单条订单录入写入 `AppOperationAuditLog` 的 `crm` 模块。CRM 响应统一使用 `no-store` 缓存控制，避免客户资料被缓存。
 
 错误约定：字段或 Excel 行校验错误返回 `400`；未认证返回 `401`；非创始人调用 App 写接口返回 `403`；资源不存在或关联不可见返回 `404`；重复的 App 手工订单编号返回 `409`。全部 CRM API 使用本文件第 5 节的通用 JSON 响应外壳。

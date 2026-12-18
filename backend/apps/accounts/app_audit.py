@@ -33,6 +33,11 @@ ALLOWED_VALUE_FIELDS = {
         "reply_to_id", "reply_to_author_name", "is_deleted", "deleted_at",
     }),
     Module.TAGS: frozenset({"name", "color", "is_active"}),
+    # CRM 只保存对账所需字段；收件人、手机号、地址与物流信息永不进入审计值。
+    Module.CRM: frozenset({
+        "customer_id", "order_number", "goods_info", "order_amount", "paid_amount",
+        "order_status", "payment_status", "ordered_at",
+    }),
 }
 
 # 任何情况下都不写入的值字段：命中这些关键字的字段只保留字段名。

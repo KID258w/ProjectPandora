@@ -30,6 +30,8 @@ Issue: [#73](https://github.com/KID258w/ProjectPandora/issues/73).
 ## 4. API and integration documentation
 
 - [x] 4.1 Create the CRM requirement baseline and initial API/database design in `docs/requirements/11-crm-management.md`, `docs/backend/api-design.md`, and `docs/backend/database-design.md`.
-- [ ] 4.2 Update OpenAPI/Swagger summaries and request/response schemas for Web and App CRM endpoints.
+- [x] 4.2a Update OpenAPI/Swagger summaries and request/response schemas for implemented Web/App customer and online-order endpoints (backend PR 1).
+  - 测试证据：`python manage.py spectacular --file /tmp/schema.yml --validate` → 通过；`docs/backend/api-design.md` 与 `docs/backend/database-design.md` 已同步导入映射、空值语义、筛选与审计实现。
+- [ ] 4.2b Update OpenAPI/Swagger summaries and schemas for offline-business endpoints (backend PR 2).
 - [ ] 4.3 Validate the parser against the actual mall export and confirm raw-state mapping, blank-field behavior, and import result semantics.
 - [ ] 4.4 Perform Web/API/App integration verification and record results in the implementation PR and final test report.
