@@ -16,6 +16,7 @@
 | `cd web && npm run test:profile-validation` | 5 项通过 |
 | `cd web && npm run build` | 通过；Vite 提示既有主包超过 500 kB，CRM 页面已拆为独立懒加载 chunk |
 | Chromium 页面验收（Playwright Core，模拟 CRM API） | 11 项通过，浏览器无页面异常、控制台警告或错误 |
+| Django CRM API（隔离内存数据库，真实 JWT 与 APIClient） | 12 项请求检查通过：认证拒绝、导入去重与行错误、筛选、详情、修改、删除、坏工作簿拒绝；按模型建表绕过了冲突迁移 |
 | `npx --yes @fission-ai/openspec@1.14.1 validate customer-order-crm --strict` | `Change 'customer-order-crm' is valid` |
 | `git diff --check` | 通过 |
 
@@ -29,6 +30,6 @@ Chromium 验收覆盖未登录路由保护、实名优先排序、会员筛选�
 
 ## 联调边界与阻塞
 
-- 本次 Chromium 流程通过本地模拟 API 验证页面请求参数、交互和反馈；没有真实管理员凭据或运行中的本地 Django API，因此未执行带真实数据的端到端 API 联调。
+- Chromium 流程通过本地模拟 API 验证页面请求参数、交互和反馈。另用虚构账号、真实 JWT 与 Django APIClient 在隔离内存库验证接口及权限；尚未进行浏览器连接正常迁移数据库的完整端到端联调。
 - 仓库需求说明提供的商城模板只有表头；没有实际商城订单工作簿。本次验证了 `.xlsx` 选择和逐行错误反馈界面，未据此声称实际 Excel 字段/状态解析已核验。
 - 已合入 `dev` 的后端 PR [#76](https://github.com/KID258w/ProjectPandora/pull/76) 的 `CI Backend` 迁移检查失败：`accounts` 中 `0015_alter_adminauditlog_module_and_more` 与 `0015_alter_appoperationauditlog_module` 形成两个迁移叶节点；该任务的后续迁移和自动化测试步骤因此被跳过。Web PR 可按已合入后端的 API 契约开发，但真实联调与合并门禁需待后端解决迁移冲突后再验证。
