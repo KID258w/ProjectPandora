@@ -10,6 +10,8 @@ python-dotenv>=1.0,<2.0
 cos-python-sdk-v5>=1.9.46,<2.0
 # DeepSeek（OpenAI 兼容）HTTP 调用；上传文件与流式对话
 requests>=2.32,<3.0
+# 商城 Excel 导入（仅读取 .xlsx 工作簿）
+openpyxl>=3.1,<4.0
 alibabacloud-push20160801>=2.1.10,<3.0
 gunicorn>=23,<24; sys_platform != "win32"
 

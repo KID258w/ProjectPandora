@@ -1,0 +1,341 @@
+"""CRM 客户与线上订单的服务层：过滤、序列化数据、审计与写操作。"""
+from datetime import date, datetime, time
+from decimal import Decimal, InvalidOperation
+from zoneinfo import ZoneInfo
+
+from django.db import IntegrityError, transaction
+from django.db.models import Case, IntegerField, Q, Value, When
+from django.db.models.functions import Coalesce, Lower, NullIf
+from django.utils import timezone
+from rest_framework.exceptions import APIException, NotFound, ValidationError
+
+from apps.accounts.app_audit import record_app_operation
+from apps.accounts.audit import record_audit
+from apps.accounts.models import AdminAuditLog, AppOperationAuditLog
+
+from .models import Customer, OnlineOrder
+
+BUSINESS_ZONE = ZoneInfo("Asia/Shanghai")
+
+
+class Conflict(APIException):
+    status_code = 409
+    default_code = "conflict"
+    default_detail = "资源冲突。"
+
+
+# ---- 输出数据（与响应序列化器配合） ----
+
+def customer_data(customer):
+    return {
+        "id": customer.pk,
+        "mall_username": customer.mall_username,
+        "real_name": customer.real_name or None,
+        "display_name": customer.display_name,
+        "member_expires_on": customer.member_expires_on,
+        "member_saved_amount": customer.member_saved_amount,
+        "member_activity_count": customer.member_activity_count,
+        "member_unwon_count": customer.member_unwon_count,
+        "membership_status": customer.membership_status,
+        "profile_imported_at": customer.profile_imported_at,
+        "created_at": customer.created_at,
+        "updated_at": customer.updated_at,
+    }
+
+
+def order_data(order):
+    return {
+        "id": order.pk,
+        "customer_id": order.customer_id,
+        "order_number": order.order_number,
+        "recipient_name": order.recipient_name,
+        "recipient_phone": order.recipient_phone,
+        "shipping_address": order.shipping_address,
+        "transaction_number": order.transaction_number,
+        "courier_company": order.courier_company,
+        "tracking_number": order.tracking_number,
+        "goods_info": order.goods_info,
+        "order_amount": order.order_amount,
+        "paid_amount": order.paid_amount,
+        "order_status": order.order_status,
+        "payment_status": order.payment_status,
+        "ordered_at": order.ordered_at,
+        "created_at": order.created_at,
+        "updated_at": order.updated_at,
+    }
+
+
+# ---- 审计快照：不保存手机号、收货地址、物流与完整导入行 ----
+
+def customer_audit_snapshot(customer):
+    return {
+        "mall_username": customer.mall_username,
+        "real_name": customer.real_name,
+        "member_expires_on": (
+            customer.member_expires_on.isoformat() if customer.member_expires_on else None
+        ),
+        "member_saved_amount": (
+            str(customer.member_saved_amount) if customer.member_saved_amount is not None else None
+        ),
+        "member_activity_count": customer.member_activity_count,
+        "member_unwon_count": customer.member_unwon_count,
+        "profile_imported_at": (
+            customer.profile_imported_at.isoformat() if customer.profile_imported_at else None
+        ),
+    }
+
+
+def order_audit_snapshot(order):
+    # 只记录定位与对账所需字段；收货人、手机号、地址、商品/物流详情不进入审计。
+    return {
+        "customer_id": order.customer_id,
+        "order_number": order.order_number,
+        "order_amount": str(order.order_amount),
+        "paid_amount": str(order.paid_amount),
+        "order_status": order.order_status,
+        "payment_status": order.payment_status,
+        "ordered_at": order.ordered_at.isoformat() if order.ordered_at else None,
+    }
+
+
+# ---- 查询参数解析与过滤 ----
+
+def _parse_nonneg_decimal_param(raw, field):
+    if raw is None or str(raw).strip() == "":
+        return None
+    try:
+        value = Decimal(str(raw).strip())
+    except (InvalidOperation, ValueError, TypeError) as exc:
+        raise ValidationError({field: "金额格式不正确。"}) from exc
+    if not value.is_finite():
+        raise ValidationError({field: "金额格式不正确。"})
+    if value < 0:
+        raise ValidationError({field: "金额不能为负数。"})
+    return value
+
+
+def _parse_order_time_bound(raw, field, *, end_of_day=False):
+    """Parse an ISO date or datetime filter bound into an aware datetime."""
+    if raw is None or str(raw).strip() == "":
+        return None
+    text = str(raw).strip()
+    try:
+        if len(text) == 10:
+            parsed_date = date.fromisoformat(text)
+            combined = datetime.combine(
+                parsed_date, time.max if end_of_day else time.min,
+            )
+            return timezone.make_aware(combined, BUSINESS_ZONE)
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except (ValueError, TypeError) as exc:
+        raise ValidationError({field: "下单时间格式应为 ISO 8601 日期或时间。"}) from exc
+    if timezone.is_naive(parsed):
+        parsed = timezone.make_aware(parsed, BUSINESS_ZONE)
+    return parsed
+
+
+def filtered_customers(params, queryset=None):
+    """Apply agreed search, filters and verified-first stable ordering."""
+    queryset = Customer.objects.all() if queryset is None else queryset
+    keyword = (params.get("keyword") or "").strip()
+    if keyword:
+        queryset = queryset.filter(
+            Q(real_name__icontains=keyword)
+            | Q(mall_username__icontains=keyword)
+            | Q(online_orders__recipient_phone__icontains=keyword)
+        ).distinct()
+
+    membership = params.get("membership")
+    if membership in (None, ""):
+        membership = "all"
+    if membership not in ("all", "member", "non_member"):
+        raise ValidationError({"membership": "应为 all、member 或 non_member。"})
+    if membership == "member":
+        queryset = queryset.filter(member_expires_on__isnull=False)
+    elif membership == "non_member":
+        queryset = queryset.filter(member_expires_on__isnull=True)
+
+    real_name = params.get("real_name")
+    if real_name in (None, ""):
+        real_name = "all"
+    if real_name not in ("all", "verified", "unverified"):
+        raise ValidationError({"real_name": "应为 all、verified 或 unverified。"})
+    verified_q = Q(real_name__isnull=False) & ~Q(real_name="")
+    if real_name == "verified":
+        queryset = queryset.filter(verified_q)
+    elif real_name == "unverified":
+        queryset = queryset.filter(~verified_q)
+
+    return queryset.annotate(
+        _has_real_name=Case(
+            When(verified_q, then=Value(1)),
+            default=Value(0),
+            output_field=IntegerField(),
+        ),
+        _display_sort=Lower(
+            Coalesce(NullIf("real_name", Value("")), "mall_username")
+        ),
+    ).order_by("-_has_real_name", "_display_sort", "id")
+
+
+def filtered_orders(params, queryset=None):
+    """Apply order search and filters; all boundaries are inclusive."""
+    queryset = OnlineOrder.objects.all() if queryset is None else queryset
+
+    keyword = (params.get("keyword") or "").strip()
+    if keyword:
+        queryset = queryset.filter(
+            Q(order_number__icontains=keyword)
+            | Q(goods_info__icontains=keyword)
+            | Q(transaction_number__icontains=keyword)
+        )
+
+    order_status = params.get("order_status")
+    if order_status not in (None, ""):
+        if order_status not in OnlineOrder.OrderStatus.values:
+            raise ValidationError({"order_status": "应为 normal 或 abnormal。"})
+        queryset = queryset.filter(order_status=order_status)
+
+    payment_status = params.get("payment_status")
+    if payment_status not in (None, ""):
+        if payment_status not in OnlineOrder.PaymentStatus.values:
+            raise ValidationError({"payment_status": "应为 paid 或 unpaid。"})
+        queryset = queryset.filter(payment_status=payment_status)
+
+    amount_min = _parse_nonneg_decimal_param(params.get("amount_min"), "amount_min")
+    amount_max = _parse_nonneg_decimal_param(params.get("amount_max"), "amount_max")
+    if amount_min is not None and amount_max is not None and amount_min > amount_max:
+        raise ValidationError({"amount_max": "最大金额不能小于最小金额。"})
+    if amount_min is not None:
+        queryset = queryset.filter(order_amount__gte=amount_min)
+    if amount_max is not None:
+        queryset = queryset.filter(order_amount__lte=amount_max)
+
+    ordered_from = _parse_order_time_bound(
+        params.get("ordered_from"), "ordered_from", end_of_day=False,
+    )
+    ordered_to = _parse_order_time_bound(
+        params.get("ordered_to"), "ordered_to", end_of_day=True,
+    )
+    if ordered_from is not None and ordered_to is not None and ordered_from > ordered_to:
+        raise ValidationError({"ordered_to": "下单时间结束不能早于开始时间。"})
+    if ordered_from is not None:
+        queryset = queryset.filter(ordered_at__gte=ordered_from)
+    if ordered_to is not None:
+        queryset = queryset.filter(ordered_at__lte=ordered_to)
+
+    return queryset.order_by("-ordered_at", "-id")
+
+
+# ---- 资源读取与写操作 ----
+
+def require_customer(customer_id, *, lock=False):
+    queryset = Customer.objects.filter(pk=customer_id)
+    if lock:
+        queryset = queryset.select_for_update()
+    customer = queryset.first()
+    if customer is None:
+        raise NotFound("客户不存在。")
+    return customer
+
+
+def require_order(order_id, *, lock=False):
+    queryset = OnlineOrder.objects.select_related("customer").filter(pk=order_id)
+    if lock:
+        queryset = queryset.select_for_update()
+    order = queryset.first()
+    if order is None:
+        raise NotFound("线上订单不存在。")
+    return order
+
+
+def update_customer(customer, values, actor):
+    if not values:
+        return customer
+    with transaction.atomic():
+        locked = require_customer(customer.pk, lock=True)
+        before = customer_audit_snapshot(locked)
+        for field, value in values.items():
+            setattr(locked, field, value)
+        locked.save(update_fields=[*values.keys(), "updated_at"])
+        record_audit(
+            actor=actor, module=AdminAuditLog.Module.CRM, action="update",
+            object_type="crm_customer", object_id=locked.pk,
+            before=before, after=customer_audit_snapshot(locked),
+        )
+    return locked
+
+
+def delete_customer(customer, actor):
+    with transaction.atomic():
+        locked = require_customer(customer.pk, lock=True)
+        before = customer_audit_snapshot(locked)
+        deleted_id = locked.pk
+        # online_orders 使用 CASCADE；后续线下业务关联同样只移除当前客户关系。
+        locked.delete()
+        record_audit(
+            actor=actor, module=AdminAuditLog.Module.CRM, action="delete",
+            object_type="crm_customer", object_id=deleted_id, before=before,
+        )
+    return deleted_id
+
+
+def update_order(order, values, actor):
+    if not values:
+        return order
+    try:
+        with transaction.atomic():
+            locked = require_order(order.pk, lock=True)
+            before = order_audit_snapshot(locked)
+            for field, value in values.items():
+                setattr(locked, field, value)
+            locked.save(update_fields=[*values.keys(), "updated_at"])
+            record_audit(
+                actor=actor, module=AdminAuditLog.Module.CRM, action="update",
+                object_type="crm_order", object_id=locked.pk,
+                before=before, after=order_audit_snapshot(locked),
+            )
+    except IntegrityError as exc:
+        raise ValidationError({"order_number": "订单编号已存在。"}) from exc
+    return locked
+
+
+def delete_order(order, actor):
+    with transaction.atomic():
+        locked = require_order(order.pk, lock=True)
+        before = order_audit_snapshot(locked)
+        deleted_id = locked.pk
+        locked.delete()
+        record_audit(
+            actor=actor, module=AdminAuditLog.Module.CRM, action="delete",
+            object_type="crm_order", object_id=deleted_id, before=before,
+        )
+    return deleted_id
+
+
+def create_app_order(customer, values, actor):
+    """Create one manual order for the path customer; duplicate numbers are 409."""
+    conflict_detail = {"order_number": "订单编号已存在，请处理已有订单。"}
+    try:
+        with transaction.atomic():
+            if OnlineOrder.objects.filter(order_number=values["order_number"]).exists():
+                raise Conflict(conflict_detail)
+            order = OnlineOrder.objects.create(customer=customer, **values)
+            record_app_operation(
+                actor=actor, module=AppOperationAuditLog.Module.CRM, action="create",
+                object_type="crm_order", object_id=order.pk, object_label=order.order_number,
+                before={},
+                after={
+                    "customer_id": order.customer_id,
+                    "order_number": order.order_number,
+                    "goods_info": order.goods_info,
+                    "order_amount": order.order_amount,
+                    "paid_amount": order.paid_amount,
+                    "order_status": order.order_status,
+                    "payment_status": order.payment_status,
+                    "ordered_at": order.ordered_at,
+                },
+            )
+    except IntegrityError as exc:
+        raise Conflict(conflict_detail) from exc
+    return order

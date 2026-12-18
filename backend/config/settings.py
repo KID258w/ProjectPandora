@@ -52,6 +52,7 @@ INSTALLED_APPS = [
     "apps.push.apps.PushConfig",
     "apps.ai.apps.AiConfig",
     "apps.home.apps.HomeConfig",
+    "apps.crm.apps.CrmConfig",
 ]
 
 MIDDLEWARE = [
@@ -246,6 +247,8 @@ SPECTACULAR_SETTINGS = {
         "EmployeeContractStatusEnum": "apps.accounts.contracts.CONTRACT_STATUS_CHOICES",
         "AppOperationAuditModuleEnum": "apps.accounts.models.AppOperationAuditLog.Module",
         "AppOperationAuditResultEnum": "apps.accounts.models.AppOperationAuditLog.Result",
+        "CRMOrderStatusEnum": "apps.crm.models.OnlineOrder.OrderStatus",
+        "CRMPaymentStatusEnum": "apps.crm.models.OnlineOrder.PaymentStatus",
     },
 }
 
