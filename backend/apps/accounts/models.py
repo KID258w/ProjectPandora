@@ -173,7 +173,7 @@ class AppOperationAuditLog(models.Model):
         TASKS = "tasks", "任务"
         LOGS = "logs", "日志"
         TAGS = "tags", "标签"
-        CRM = "crm", "客户与订单"
+        CRM = "crm", "客户与业务"
 
     class Result(models.TextChoices):
         SUCCESS = "success", "成功"

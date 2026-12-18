@@ -1,0 +1,179 @@
+from django.apps import apps
+from django.db import transaction
+from django.db.models import Count, Exists, OuterRef, Prefetch, Q
+from django.db.models.functions import Lower, Trim
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from rest_framework.exceptions import ValidationError
+
+from apps.accounts.app_audit import record_app_operation
+from apps.accounts.models import AppOperationAuditLog, User
+
+from .models import OfflineBusiness, OfflineBusinessCustomer, OfflineBusinessParticipant
+
+
+def customer_model():
+    return apps.get_model("crm", "Customer")
+
+
+def eligible_customers(keyword):
+    customers = customer_model().objects.annotate(real_name_trimmed=Trim("real_name")).filter(
+        member_expires_on__gte=timezone.localdate(),
+        real_name__isnull=False,
+    ).exclude(real_name_trimmed="")
+    if keyword:
+        customers = customers.filter(Q(real_name__icontains=keyword) | Q(mall_username__icontains=keyword))
+    return customers.order_by(Lower("real_name_trimmed"), "pk")
+
+
+def offline_businesses(customer_id=None):
+    details = OfflineBusinessCustomer.objects.select_related("customer").order_by("customer_id")
+    businesses = OfflineBusiness.objects.select_related("primary_responsible").annotate(
+        customer_count=Count("customer_details"),
+    ).order_by("-occurred_at", "-pk")
+    if customer_id is not None:
+        details = details.filter(customer_id=customer_id)
+        businesses = businesses.filter(Exists(details.filter(business_id=OuterRef("pk"))))
+    return businesses.prefetch_related(
+        Prefetch("customer_details", queryset=details),
+        Prefetch("participants", queryset=OfflineBusinessParticipant.objects.select_related("user").order_by("user_id")),
+    )
+
+
+def delete_orphaned_businesses(business_ids, *, using="default"):
+    links = OfflineBusinessCustomer.objects.using(using).filter(business_id=OuterRef("pk"))
+    OfflineBusiness.objects.using(using).filter(pk__in=business_ids).filter(~Exists(links)).delete()
+
+
+def _locked_customers(details):
+    customer_ids = [detail["customer_id"] for detail in details]
+    customers = customer_model().objects.filter(pk__in=customer_ids).order_by("pk").select_for_update()
+    return {customer.pk: customer for customer in customers}
+
+
+def _validate_new_customers(customer_ids, customers):
+    today = timezone.localdate()
+    errors = {}
+    for customer_id in sorted(customer_ids):
+        customer = customers.get(customer_id)
+        if customer is None:
+            errors[customer_id] = "客户不存在。"
+        elif not (customer.real_name or "").strip():
+            errors[customer_id] = "客户尚未实名。"
+        elif customer.member_expires_on is None or customer.member_expires_on < today:
+            errors[customer_id] = "客户会员当前无效。"
+    if errors:
+        raise ValidationError({"customer_details": errors})
+
+
+def _validate_staff_changes(business, fields, participant_ids, previous_participants):
+    responsible_id = fields.get("primary_responsible_id")
+    new_responsible = responsible_id is not None and responsible_id != business.primary_responsible_id
+    new_participants = set(participant_ids or []) - previous_participants
+    staff_ids = new_participants | ({responsible_id} if new_responsible else set())
+    if not staff_ids:
+        return
+    staff = User.objects.filter(pk__in=staff_ids, is_active=True, account_type=User.AccountType.BUSINESS)
+    eligible_ids = set(staff.order_by("pk").select_for_update().values_list("pk", flat=True))
+    errors = {}
+    if new_responsible and responsible_id not in eligible_ids:
+        errors["primary_responsible_id"] = "请选择启用的业务员工。"
+    if new_participants - eligible_ids:
+        errors["participant_ids"] = "参与员工必须为启用的业务员工。"
+    if errors:
+        raise ValidationError(errors)
+
+
+def _save_details(business, details, existing):
+    for detail in details:
+        customer_id = detail["customer_id"]
+        values = {field: value for field, value in detail.items() if field != "customer_id"}
+        if customer_id in existing:
+            link = existing.pop(customer_id)
+            for field, value in values.items():
+                setattr(link, field, value)
+            link.save(update_fields=[*values, "updated_at"])
+        else:
+            OfflineBusinessCustomer.objects.create(business=business, **detail)
+    business.customer_details.filter(pk__in=[link.pk for link in existing.values()]).delete()
+
+
+def _audit(actor, action, business_id, fields=()):
+    record_app_operation(
+        actor=actor,
+        module=AppOperationAuditLog.Module.CRM,
+        action=action,
+        object_type="offline_business",
+        object_id=business_id,
+        changed_fields=fields,
+    )
+
+
+@transaction.atomic
+def save_offline_business(*, actor, values, business_id=None, profile_customer_id=None):
+    values = dict(values)
+    changed_fields = list(values)
+    details = values.pop("customer_details", None)
+    participant_ids = values.pop("participant_ids", None)
+    if profile_customer_id is not None:
+        get_object_or_404(customer_model(), pk=profile_customer_id)
+        if [item["customer_id"] for item in details] != [profile_customer_id]:
+            raise ValidationError({"customer_details": "客户档案入口只能关联当前客户。"})
+
+    # Lock submitted customers before the business, in the same order as customer deletion.
+    customers = _locked_customers(details) if details is not None else {}
+    business = (
+        OfflineBusiness() if business_id is None
+        else get_object_or_404(OfflineBusiness.objects.select_for_update(), pk=business_id)
+    )
+    existing = {}
+    if details is not None and business.pk:
+        existing = {link.customer_id: link for link in business.customer_details.all()}
+    if details is not None:
+        _validate_new_customers({detail["customer_id"] for detail in details} - existing.keys(), customers)
+
+    previous_participants = set()
+    if participant_ids is not None and business.pk:
+        previous_participants = set(business.participants.values_list("user_id", flat=True))
+    _validate_staff_changes(business, values, participant_ids, previous_participants)
+
+    for field, value in values.items():
+        setattr(business, field, value)
+    if business_id is None:
+        business.save()
+    else:
+        business.save(update_fields=[*values, "updated_at"])
+    if details is not None:
+        _save_details(business, details, existing)
+    if participant_ids is not None:
+        selected = set(participant_ids)
+        business.participants.filter(user_id__in=previous_participants - selected).delete()
+        OfflineBusinessParticipant.objects.bulk_create([
+            OfflineBusinessParticipant(business=business, user_id=user_id)
+            for user_id in sorted(selected - previous_participants)
+        ])
+    _audit(actor, "create" if business_id is None else "update", business.pk, changed_fields)
+    return offline_businesses().get(pk=business.pk)
+
+
+@transaction.atomic
+def delete_offline_business(*, actor, business_id):
+    business = get_object_or_404(OfflineBusiness.objects.select_for_update(), pk=business_id)
+    business.delete()
+    _audit(actor, "delete", business_id)
+
+
+@transaction.atomic
+def change_customer_detail(*, actor, business_id, customer_id, values=None):
+    business = get_object_or_404(OfflineBusiness.objects.select_for_update(), pk=business_id)
+    link = get_object_or_404(business.customer_details, customer_id=customer_id)
+    if values is None:
+        link.delete()
+        delete_orphaned_businesses([business.pk])
+        _audit(actor, "remove_customer", business_id, ["customer_details"])
+        return None
+    for field, value in values.items():
+        setattr(link, field, value)
+    link.save(update_fields=[*values, "updated_at"])
+    _audit(actor, "update_customer", business_id, values)
+    return link

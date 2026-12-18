@@ -1,3 +1,4 @@
+from django.apps import apps
 from django.conf import settings
 from django.conf.urls.static import static
 from django.contrib import admin
@@ -39,6 +40,9 @@ urlpatterns = [
         name="redoc",
     ),
 ]
+
+if apps.is_installed("apps.crm_offline"):
+    urlpatterns.append(path("api/v1/app/crm/", include("apps.crm_offline.urls")))
 
 if settings.DEBUG:
     # 开发期由 Django 直接提供附件文件；正式环境由 Nginx/对象存储提供。
