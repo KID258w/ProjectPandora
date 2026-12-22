@@ -3,14 +3,13 @@ from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import generics, status
 from rest_framework.response import Response
 
-from apps.accounts.authentication import IsBusinessUser
+from apps.accounts.authentication import IsActiveFounder, IsBusinessUser
 from apps.core.api import BusinessAPIView, NoStoreMixin, StandardPagination
 
-from .permissions import FounderWritesOnly
 from .serializers import (
     CustomerDetailFields,
     CustomerDetailSerializer,
-    EligibleCustomerSerializer,
+    CustomerCandidateSerializer,
     OfflineBusinessInput,
     OfflineBusinessPatch,
     OfflineBusinessSerializer,
@@ -19,14 +18,14 @@ from .services import (
     change_customer_detail,
     customer_model,
     delete_offline_business,
-    eligible_customers,
+    customer_candidates,
     offline_businesses,
     save_offline_business,
 )
 
 
 class CrmOfflineView(NoStoreMixin, BusinessAPIView):
-    permission_classes = [IsBusinessUser, FounderWritesOnly]
+    permission_classes = [IsBusinessUser, IsActiveFounder]
     pagination_class = None
 
 
@@ -105,16 +104,16 @@ class CustomerDetailView(CrmOfflineView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
-class EligibleCustomerListView(CrmOfflineView, generics.ListAPIView):
-    serializer_class = EligibleCustomerSerializer
+class CustomerCandidateListView(CrmOfflineView, generics.ListAPIView):
+    serializer_class = CustomerCandidateSerializer
     pagination_class = StandardPagination
 
     def get_queryset(self):
-        return eligible_customers(self.request.query_params.get("keyword", "").strip())
+        return customer_candidates(self.request.query_params.get("keyword", "").strip())
 
     @extend_schema(
-        summary="查找具备线下业务资格的客户",
-        parameters=[OpenApiParameter("keyword", str, description="按实名或商城用户名搜索。")],
+        summary="搜索线下业务可关联的客户",
+        parameters=[OpenApiParameter("keyword", str, description="按姓名、商城用户名或手机号搜索。")],
     )
     def get(self, request, *args, **kwargs):
         return super().get(request, *args, **kwargs)

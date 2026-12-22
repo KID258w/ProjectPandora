@@ -89,6 +89,7 @@ fun PandoraApp(
     val selectedTab = MainTab.entries.find { it.route == route }
     var hideBottomBar by remember { mutableStateOf(false) }
     val user = model.user
+    val canAccessCrm = user?.let { it.isActive && it.role == "创始人" } == true
     var lastPushUserId by remember { mutableStateOf<Long?>(null) }
     val latestPushUserId by rememberUpdatedState(user?.userId)
     val latestLastPushUserId by rememberUpdatedState(lastPushUserId)
@@ -181,12 +182,12 @@ fun PandoraApp(
                         onOpenOrganization = { nav.navigate("organization-relationships") },
                         onTask = { id, _ -> nav.navigate("task-center/$id") },
                         memberName = user?.name.orEmpty(),
-                        onOpenCrm = { nav.navigate(AppRoute.CRM) },
+                        onOpenCrm = if (canAccessCrm) ({ nav.navigate(AppRoute.CRM) }) else null,
                     )
                 }
                 composable(AppRoute.CRM) {
                     if (user != null) {
-                        CrmScreen(api = businessApi, deleteApi = crmDeleteApi, canWrite = user.isActive && user.role == "创始人", onBack = { nav.popBackStack() })
+                        CrmScreen(api = businessApi, deleteApi = crmDeleteApi, canWrite = canAccessCrm, onBack = { nav.popBackStack() })
                     }
                 }
                 composable("member-work-views/{memberId}?name={name}") { entry ->

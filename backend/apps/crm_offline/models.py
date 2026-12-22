@@ -3,6 +3,10 @@ from django.db import models
 
 
 class OfflineBusiness(models.Model):
+    class EntrySource(models.TextChoices):
+        BUSINESS_LIST = "business_list", "业务列表"
+        CUSTOMER_PROFILE = "customer_profile", "客户档案"
+
     class Type(models.TextChoices):
         PERFORMANCE_TICKET = "performance_ticket", "演出/购票"
         PRIVATE_BANQUET = "private_banquet", "私宴"
@@ -11,6 +15,9 @@ class OfflineBusiness(models.Model):
         OTHER = "other", "其他"
 
     business_type = models.CharField(max_length=20, choices=Type.choices, db_index=True)
+    entry_source = models.CharField(
+        max_length=20, choices=EntrySource.choices, default=EntrySource.BUSINESS_LIST
+    )
     name = models.CharField(max_length=200)
     occurred_at = models.DateTimeField(db_index=True)
     primary_responsible = models.ForeignKey(

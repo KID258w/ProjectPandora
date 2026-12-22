@@ -256,19 +256,19 @@ class OrderApiTests(CRMTestBase):
         self.order1 = self.create_order(
             self.customer, "ORD-001", goods_info="周杰伦演唱会门票", transaction_number="TXN-A",
             order_amount=Decimal("100.00"), paid_amount=Decimal("100.00"),
-            order_status="normal", payment_status="paid",
+            order_status="已完成", payment_status="支付成功",
             ordered_at=datetime(2026, 12, 1, 10, 0, tzinfo=SHANGHAI),
         )
         self.order2 = self.create_order(
             self.customer, "ORD-002", goods_info="私宴套餐", transaction_number="TXN-B",
             order_amount=Decimal("250.50"), paid_amount=Decimal("0.00"),
-            order_status="abnormal", payment_status="unpaid",
+            order_status="已退款", payment_status="已退款",
             ordered_at=datetime(2026, 12, 15, 12, 0, tzinfo=SHANGHAI),
         )
         self.order3 = self.create_order(
             self.customer, "ORD-003", goods_info="沙龙活动", transaction_number=None,
             order_amount=Decimal("500.00"), paid_amount=Decimal("500.00"),
-            order_status="normal", payment_status="paid",
+            order_status="待发货", payment_status="待支付",
             ordered_at=datetime(2026, 12, 31, 23, 59, 59, tzinfo=SHANGHAI),
         )
         self.other_order = self.create_order(
@@ -293,8 +293,10 @@ class OrderApiTests(CRMTestBase):
         self.assertEqual(self.ids(self.client.get(self.orders_url(), {"order_status": "normal"})), [
             self.order3.pk, self.order1.pk,
         ])
-        self.assertEqual(self.ids(self.client.get(self.orders_url(), {"order_status": "abnormal"})), [self.order2.pk])
-        self.assertEqual(self.ids(self.client.get(self.orders_url(), {"payment_status": "unpaid"})), [self.order2.pk])
+        self.assertEqual(self.ids(self.client.get(self.orders_url(), {"order_status": "other"})), [self.order2.pk])
+        self.assertEqual(self.ids(self.client.get(self.orders_url(), {"payment_status": "unpaid"})), [
+            self.order3.pk, self.order2.pk,
+        ])
         self.assertEqual(self.ids(self.client.get(
             self.orders_url(), {"amount_min": "100", "amount_max": "250.50"},
         )), [self.order2.pk, self.order1.pk])
@@ -312,7 +314,7 @@ class OrderApiTests(CRMTestBase):
             self.orders_url(), {"ordered_to": "2026-12-01T10:00:00+08:00"},
         )), [self.order1.pk])
         combined = self.client.get(self.orders_url(), {
-            "keyword": "私宴", "order_status": "abnormal", "payment_status": "unpaid",
+            "keyword": "私宴", "order_status": "other", "payment_status": "unpaid",
             "amount_min": "250.50", "amount_max": "250.50",
             "ordered_from": "2026-12-15", "ordered_to": "2026-12-15",
         })
@@ -342,7 +344,7 @@ class OrderApiTests(CRMTestBase):
             "goods_info": "更新后的商品",
             "order_amount": "120.50",
             "paid_amount": "0.00",
-            "order_status": "abnormal",
+            "order_status": "已关闭",
             "payment_status": "unpaid",
             "ordered_at": "2026-12-02T09:30:00+08:00",
             "transaction_number": "",
@@ -356,7 +358,7 @@ class OrderApiTests(CRMTestBase):
         data = patched.data["data"]
         self.assertEqual(data["goods_info"], "更新后的商品")
         self.assertEqual(data["order_amount"], "120.50")
-        self.assertEqual(data["order_status"], "abnormal")
+        self.assertEqual(data["order_status"], "已关闭")
         self.assertIsNone(data["transaction_number"])
         self.assertIsNone(data["recipient_name"])
         self.assertIsNone(data["recipient_phone"])
@@ -469,16 +471,16 @@ class ImportApiTests(CRMTestBase):
         order1 = OnlineOrder.objects.get(order_number="ORD-1")
         self.assertEqual(order1.customer_id, new_customer.pk)
         self.assertEqual((order1.order_amount, order1.paid_amount), (Decimal("100.00"), Decimal("90.00")))
-        self.assertEqual((order1.order_status, order1.payment_status), ("normal", "paid"))
+        self.assertEqual((order1.order_status, order1.payment_status), ("正常", "已支付"))
         self.assertEqual(order1.recipient_phone, "13800138000")
         self.assertEqual(order1.ordered_at.astimezone(SHANGHAI), datetime(2026, 12, 1, 10, 0, tzinfo=SHANGHAI))
         order2 = OnlineOrder.objects.get(order_number="ORD-2")
-        self.assertEqual((order2.order_status, order2.payment_status), ("abnormal", "unpaid"))
+        self.assertEqual((order2.order_status, order2.payment_status), ("异常", "未支付"))
         self.assertEqual(order2.customer_id, existing.pk)
         duplicate = OnlineOrder.objects.get(order_number="ORD-DUP")
         self.assertEqual(duplicate.goods_info, "新商品")
         self.assertEqual(duplicate.order_amount, Decimal("20.00"))
-        self.assertEqual(duplicate.order_status, "normal")
+        self.assertEqual(duplicate.order_status, "正常")
         self.assertEqual(duplicate.customer.mall_username, "dup_user")
         self.assertEqual(OnlineOrder.objects.count(), 4)
 
@@ -518,7 +520,7 @@ class ImportApiTests(CRMTestBase):
         self.assertEqual((result["created_orders"], result["updated_orders"], result["skipped_rows"]), (0, 1, 0))
         order = OnlineOrder.objects.get(order_number="ORD-REPEAT")
         self.assertEqual((order.goods_info, order.order_amount, order.paid_amount), ("新商品", Decimal("99.00"), Decimal("88.00")))
-        self.assertEqual((order.order_status, order.payment_status), ("abnormal", "unpaid"))
+        self.assertEqual((order.order_status, order.payment_status), ("异常", "未支付"))
         self.assertEqual(order.customer_id, existing.pk)
         self.assertTrue(OnlineOrder.objects.filter(pk=historical.pk).exists())
         existing.refresh_from_db()
@@ -543,8 +545,8 @@ class ImportApiTests(CRMTestBase):
             default_row(**{"用户名称": None, "订单编号": "ORD-NO-USER"}),
             default_row(**{"用户名称": "bad_user", "订单编号": None}),
             default_row(**{"用户名称": "bad_user", "订单编号": "ORD-NEG", "订单金额": "-5"}),
-            default_row(**{"用户名称": "bad_user", "订单编号": "ORD-STATUS", "订单状态": "未知状态"}),
-            default_row(**{"用户名称": "bad_user", "订单编号": "ORD-PAY", "支付状态": "未知支付"}),
+            default_row(**{"用户名称": "bad_user", "订单编号": "ORD-STATUS", "订单状态": "状" * 101}),
+            default_row(**{"用户名称": "bad_user", "订单编号": "ORD-PAY", "支付状态": "付" * 101}),
             default_row(**{"用户名称": "bad_user", "订单编号": "ORD-DATE", "下单时间": "不是日期"}),
             default_row(**{"用户名称": "bad_user", "订单编号": "ORD-GOODS", "商品信息": "   "}),
             default_row(**{"用户名称": "bad_user", "订单编号": "ORD-EXP", "会员到期日": "bad-date"}),
@@ -560,8 +562,8 @@ class ImportApiTests(CRMTestBase):
             {"row": 3, "order_number": "ORD-NO-USER", "field": "mall_username", "message": "用户名称不能为空。"},
             {"row": 4, "order_number": None, "field": "order_number", "message": "订单编号不能为空。"},
             {"row": 5, "order_number": "ORD-NEG", "field": "order_amount", "message": "订单金额不能为负数。"},
-            {"row": 6, "order_number": "ORD-STATUS", "field": "order_status", "message": "无法识别的订单状态：未知状态。"},
-            {"row": 7, "order_number": "ORD-PAY", "field": "payment_status", "message": "无法识别的支付状态：未知支付。"},
+            {"row": 6, "order_number": "ORD-STATUS", "field": "order_status", "message": "订单状态不能超过 100 个字符。"},
+            {"row": 7, "order_number": "ORD-PAY", "field": "payment_status", "message": "支付状态不能超过 100 个字符。"},
             {"row": 8, "order_number": "ORD-DATE", "field": "ordered_at", "message": "下单时间格式不正确。"},
             {"row": 9, "order_number": "ORD-GOODS", "field": "goods_info", "message": "商品信息不能为空。"},
             {"row": 10, "order_number": "ORD-EXP", "field": "member_expires_on", "message": "会员到期日格式不正确。"},
@@ -576,7 +578,7 @@ class ImportApiTests(CRMTestBase):
         self.assertEqual(OnlineOrder.objects.get(order_number="ORD-RACE").goods_info, "先出现有效行")
         self.assertFalse(OnlineOrder.objects.filter(order_number="ORD-NEG").exists())
 
-    def test_status_mapping_variants_and_optional_columns(self):
+    def test_source_status_text_is_preserved_and_optional_columns(self):
         headers = ["用户名称", "订单编号", "商品信息", "订单金额", "实付金额", "订单状态", "支付状态", "下单时间"]
         response = self.post_workbook(workbook_bytes([
             ["user_a", "ORD-A", "商品A", "0", "0", "已完成", "支付成功", "2026-12-01 08:00"],
@@ -585,10 +587,10 @@ class ImportApiTests(CRMTestBase):
         self.assertEqual(response.status_code, 200, response.data)
         result = response.data["data"]
         self.assertEqual(result["row_errors"], [])
-        self.assertEqual(OnlineOrder.objects.get(order_number="ORD-A").order_status, "normal")
-        self.assertEqual(OnlineOrder.objects.get(order_number="ORD-A").payment_status, "paid")
-        self.assertEqual(OnlineOrder.objects.get(order_number="ORD-B").order_status, "abnormal")
-        self.assertEqual(OnlineOrder.objects.get(order_number="ORD-B").payment_status, "unpaid")
+        self.assertEqual(OnlineOrder.objects.get(order_number="ORD-A").order_status, "已完成")
+        self.assertEqual(OnlineOrder.objects.get(order_number="ORD-A").payment_status, "支付成功")
+        self.assertEqual(OnlineOrder.objects.get(order_number="ORD-B").order_status, "已退款")
+        self.assertEqual(OnlineOrder.objects.get(order_number="ORD-B").payment_status, "已退款")
         self.assertIsNone(Customer.objects.get(mall_username="user_a").real_name)
         self.assertIsNone(OnlineOrder.objects.get(order_number="ORD-A").recipient_phone)
 
@@ -705,8 +707,8 @@ class AppCrmTests(CRMTestBase):
             {"order_number": "BAD-1"},
             self.app_order_payload(order_number="BAD-2", goods_info=""),
             self.app_order_payload(order_number="BAD-3", order_amount="-1"),
-            self.app_order_payload(order_number="BAD-4", order_status="bad"),
-            self.app_order_payload(order_number="BAD-5", payment_status="bad"),
+            self.app_order_payload(order_number="BAD-4", order_status=""),
+            self.app_order_payload(order_number="BAD-5", payment_status=""),
             self.app_order_payload(order_number="BAD-6", ordered_at="bad-date"),
             self.app_order_payload(order_number="BAD-7", customer_id=self.customer.pk),
         ):

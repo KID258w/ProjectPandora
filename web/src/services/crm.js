@@ -1,9 +1,9 @@
 export const CUSTOMER_PAGE_SIZE = 20
 export const ORDER_PAGE_SIZE = 10
+export const MAX_IMPORT_ROWS = 50_000
+export const MAX_IMPORT_FILE_BYTES = 100 * 1024 * 1024
 
 const membershipLabels = { active: '有效会员', expired: '已过期会员', none: '非会员' }
-const orderStatusLabels = { normal: '正常', abnormal: '异常' }
-const paymentStatusLabels = { paid: '已支付', unpaid: '未支付' }
 
 export function buildCustomerQuery(filters, page = 1, pageSize = CUSTOMER_PAGE_SIZE) {
   const params = {
@@ -43,11 +43,11 @@ export function getMembershipLabel(status) {
 }
 
 export function getOrderStatusLabel(status) {
-  return orderStatusLabels[status] || status || '—'
+  return status || '—'
 }
 
 export function getPaymentStatusLabel(status) {
-  return paymentStatusLabels[status] || status || '—'
+  return status || '—'
 }
 
 export function formatCrmDate(value, { dateOnly = false } = {}) {
@@ -71,7 +71,11 @@ export function formatCrmMoney(value) {
 }
 
 export function isSupportedImportFile(file) {
-  return Boolean(file?.name?.toLowerCase().endsWith('.xlsx') && file.size > 0)
+  return Boolean(
+    file?.name?.toLowerCase().endsWith('.xlsx')
+    && file.size > 0
+    && file.size <= MAX_IMPORT_FILE_BYTES,
+  )
 }
 
 export function importCounts(result = {}) {

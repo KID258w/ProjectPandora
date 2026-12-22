@@ -35,7 +35,16 @@ fun CrmScreen(api: BusinessApi, deleteApi: CrmDeleteApi, canWrite: Boolean, onBa
 
 @Composable
 internal fun CrmScreen(repo: CrmRepository, canWrite: Boolean, onBack: () -> Unit) {
+    if (!canWrite) {
+        CrmLayout("无权访问客户与业务", onBack) {
+            CrmProblem("客户与业务查询和维护仅限启用的创始人账号。", onBack)
+        }
+        return
+    }
     var routes by rememberSaveable { mutableStateOf(arrayListOf("index")) }
+    var orderRefreshKey by rememberSaveable { mutableIntStateOf(0) }
+    var customerRefreshKey by rememberSaveable { mutableIntStateOf(0) }
+    var businessRefreshKey by rememberSaveable { mutableIntStateOf(0) }
     val route = routes.last()
     val holder = rememberSaveableStateHolder()
     fun pop() {
@@ -51,18 +60,33 @@ internal fun CrmScreen(repo: CrmRepository, canWrite: Boolean, onBack: () -> Uni
     val second = args.getOrNull(2)?.toLongOrNull()
     holder.SaveableStateProvider(route) {
         when (args.first()) {
-            "index" -> CrmIndex(repo, canWrite, ::pop, { open("customer/$it") }, { open("business/$it") }, { open("offline") })
+            "index" -> CrmIndex(repo, canWrite, ::pop, { open("customer/$it") }, { open("business/$it") },
+                { open("offline") }, { open("customer-new") }, customerRefreshKey, businessRefreshKey)
             "customer" -> if (first != null) CustomerProfile(repo, first, canWrite, ::pop,
-                { open("business/$it/$first") }, { open("order/$first") }, { open("offline/-1/$first") })
-            "business" -> if (first != null) BusinessProfile(repo, first, second, canWrite, ::pop, {
+                { open("business/$it/$first") }, { open("order/$first") }, { open("offline/-1/$first") },
+                { open("order/$first/$it") }, { open("customer-edit/$first") },
+                { customerRefreshKey++; businessRefreshKey++; pop() }, orderRefreshKey, customerRefreshKey, businessRefreshKey)
+            "customer-new" -> if (canWrite) CustomerProfileForm(repo, null, ::pop) {
+                customerRefreshKey++
+                pop()
+            }
+            "customer-edit" -> if (canWrite && first != null) CustomerProfileForm(repo, first, ::pop) {
+                customerRefreshKey++
+                pop()
+            }
+            "business" -> if (first != null) BusinessProfile(repo, first, second, canWrite, businessRefreshKey, ::pop, {
                 open("offline/$first/${second ?: -1}")
-            }, { open("link/$first/$second") })
-            "order" -> if (canWrite && first != null) OnlineOrderForm(repo, first, ::pop)
-            "offline" -> if (canWrite) OfflineForm(repo, first?.takeIf { it > 0 }, second?.takeIf { it > 0 }, ::pop)
-            "link" -> if (canWrite && first != null && second != null) LinkForm(repo, first, second, ::pop)
-        }
-        if (!canWrite && args.first() in setOf("order", "offline", "link")) {
-            CrmLayout("只读权限", ::pop) { CrmText("仅启用的创始人账号可以维护 CRM。", Modifier.padding(18.dp)) }
+            }, { open("link/$first/$second") }, onDeleted = { businessRefreshKey++; pop() })
+            "order" -> if (canWrite && first != null) OnlineOrderForm(repo, first, second, ::pop) {
+                orderRefreshKey++
+                pop()
+            }
+            "offline" -> if (canWrite) OfflineForm(repo, first?.takeIf { it > 0 }, second?.takeIf { it > 0 },
+                back = ::pop, onSaved = { businessRefreshKey++; pop() })
+            "link" -> if (canWrite && first != null && second != null) LinkForm(repo, first, second, ::pop) {
+                businessRefreshKey++
+                pop()
+            }
         }
     }
 }
@@ -213,16 +237,18 @@ internal fun CrmDateField(label: String, value: String, onValue: (String) -> Uni
 }
 
 private val memberships = linkedMapOf("" to "全部", "member" to "会员", "non_member" to "非会员")
-private val realNames = linkedMapOf("" to "全部", "verified" to "已实名", "unverified" to "未实名")
+private val realNames = linkedMapOf("" to "全部", "verified" to "已实名/已登记姓名", "unverified" to "未实名")
 
 @Composable
 private fun CrmIndex(repo: CrmRepository, canWrite: Boolean, back: () -> Unit,
-                     customer: (Long) -> Unit, business: (Long) -> Unit, create: () -> Unit) {
+                     customer: (Long) -> Unit, business: (Long) -> Unit, create: () -> Unit,
+                     createCustomer: () -> Unit, customerRefreshKey: Int, businessRefreshKey: Int) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var search by rememberSaveable { mutableStateOf("") }
     var membership by rememberSaveable { mutableStateOf("") }
     var realName by rememberSaveable { mutableStateOf("") }
     CrmLayout("客户与业务", back, actions = {
+        if (canWrite && tab == 0) CrmPrimary("新建客户", createCustomer, Modifier.testTag("crm-new-customer"))
         if (canWrite && tab == 1) CrmPrimary("＋ 录入业务", create, Modifier.testTag("crm-new-business"))
     }) {
         SecondaryTabRow(selectedTabIndex = tab) {
@@ -231,22 +257,29 @@ private fun CrmIndex(repo: CrmRepository, canWrite: Boolean, back: () -> Unit,
         }
         if (tab == 0) {
             CrmGroup(Modifier.padding(horizontal = CrmDesign.gutter, vertical = 10.dp)) {
-                CrmField("搜索实名、商城用户名或收货手机号", search, { search = it })
+                CrmField("搜索客户姓名、手机号或商城账号", search, { search = it })
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     CrmChoice("会员", membership, memberships) { membership = it }
-                    CrmChoice("实名", realName, realNames) { realName = it }
+                    CrmChoice("姓名", realName, realNames) { realName = it }
                 }
             }
             val filters = mapOf("keyword" to search.trim(), "membership" to membership, "real_name" to realName)
-            CrmPages(filters, if (filters.values.any(String::isNotBlank)) "没有符合条件的客户" else "暂无客户，请先通过 Web 导入商城数据。",
-                load = { repo.customers(it, filters) }) {
-                CrmRow(it.displayName, listOf(it.username.takeUnless { n -> n == it.displayName }.orEmpty(), it.membershipLabel)
-                    .filter(String::isNotBlank).joinToString(" · "), "crm-customer-${it.id}") { customer(it.id) }
-            }
+            CrmPages(
+                queryKey = filters to customerRefreshKey,
+                empty = if (filters.values.any(String::isNotBlank)) "没有符合条件的客户" else "暂无客户档案。",
+                load = { repo.customers(it, filters) },
+                row = { item ->
+                    CrmRow(item.displayName, listOf(item.username.takeUnless { n -> n == item.displayName }.orEmpty(), item.membershipLabel)
+                        .filter(String::isNotBlank).joinToString(" · "), "crm-customer-${item.id}") { customer(item.id) }
+                },
+            )
         } else {
-            CrmPages("all-businesses", "暂无线下业务", load = { repo.businesses(it) }) { row ->
-                CrmRow(row.string("name"), businessSummary(row)) { business(row.long("id")) }
-            }
+            CrmPages(
+                queryKey = "all-businesses" to businessRefreshKey,
+                empty = "暂无线下业务",
+                load = { repo.businesses(it) },
+                row = { row -> CrmRow(row.string("name"), businessSummary(row)) { business(row.long("id")) } },
+            )
         }
     }
 }

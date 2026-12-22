@@ -7,13 +7,13 @@
 - 无法解析或缺少必需表头的工作簿整体拒绝，不写入任何数据；
 - 无效数据行返回 Excel 行号和原因，其余有效行继续处理。
 """
-import io
 import math
 from dataclasses import dataclass, field
 from datetime import date, datetime, time
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
+from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 from openpyxl import load_workbook
@@ -26,6 +26,11 @@ from apps.accounts.models import AdminAuditLog
 from .models import Customer, OnlineOrder
 
 BUSINESS_ZONE = ZoneInfo("Asia/Shanghai")
+MAX_IMPORT_ROWS = 50_000
+
+
+class CrossSourceOrderConflict(Exception):
+    """An Excel order number already belongs to an App-entered order."""
 
 # Canonical field -> mall export column header.
 COLUMN_HEADERS = {
@@ -68,6 +73,8 @@ OPTIONAL_ORDER_FIELDS = (
 FIELD_MAX_LENGTHS = {
     "mall_username": 150,
     "order_number": 128,
+    "order_status": 100,
+    "payment_status": 100,
     "real_name": 100,
     "transaction_number": 128,
     "recipient_name": 100,
@@ -75,56 +82,6 @@ FIELD_MAX_LENGTHS = {
     "courier_company": 100,
     "tracking_number": 128,
 }
-
-# Raw mall status / payment status mappings. 首轮真实文件核验后按确认结果调整。
-ORDER_STATUS_MAP = {
-    "正常": "normal",
-    "normal": "normal",
-    "已完成": "normal",
-    "完成": "normal",
-    "交易完成": "normal",
-    "交易成功": "normal",
-    "已发货": "normal",
-    "已收货": "normal",
-    "待发货": "normal",
-    "待收货": "normal",
-    "处理中": "normal",
-    "待付款": "normal",
-    "等待付款": "normal",
-    "异常": "abnormal",
-    "abnormal": "abnormal",
-    "已取消": "abnormal",
-    "取消": "abnormal",
-    "已关闭": "abnormal",
-    "关闭": "abnormal",
-    "交易关闭": "abnormal",
-    "已退款": "abnormal",
-    "退款": "abnormal",
-    "退款成功": "abnormal",
-    "售后": "abnormal",
-    "售后中": "abnormal",
-    "失败": "abnormal",
-}
-PAYMENT_STATUS_MAP = {
-    "已支付": "paid",
-    "paid": "paid",
-    "支付成功": "paid",
-    "付款成功": "paid",
-    "已付款": "paid",
-    "未支付": "unpaid",
-    "unpaid": "unpaid",
-    "待支付": "unpaid",
-    "未付款": "unpaid",
-    "待付款": "unpaid",
-    "等待付款": "unpaid",
-    "支付失败": "unpaid",
-    "失败": "unpaid",
-    "已退款": "unpaid",
-    "退款": "unpaid",
-    "refunded": "unpaid",
-}
-_ORDER_STATUS_LOOKUP = {str(key).strip().casefold(): value for key, value in ORDER_STATUS_MAP.items()}
-_PAYMENT_STATUS_LOOKUP = {str(key).strip().casefold(): value for key, value in PAYMENT_STATUS_MAP.items()}
 
 DATE_FORMATS = (
     "%Y-%m-%d", "%Y/%m/%d", "%Y.%m.%d", "%Y年%m月%d日", "%Y%m%d",
@@ -154,7 +111,6 @@ class ParsedRow:
     order_number: str | None
     mall_username: str | None = None
     customer_values: dict = field(default_factory=dict)
-    has_profile_data: bool = False
     order_values: dict = field(default_factory=dict)
     error_field: str | None = None
     error_message: str | None = None
@@ -368,14 +324,9 @@ def _parse_date_value(value, field_name, epoch):
     raise RowDataError(field_name, "会员到期日格式不正确。")
 
 
-def _parse_status(value, field_name, label, lookup):
-    if _is_blank_value(value):
-        raise RowDataError(field_name, f"{label}不能为空。")
-    raw = _text_value(value)
-    mapped = lookup.get(raw.casefold())
-    if mapped is None:
-        raise RowDataError(field_name, f"无法识别的{label}：{raw}。")
-    return mapped
+def _parse_status(value, field_name, label):
+    """Keep the source's detailed status text instead of collapsing it into a category."""
+    return _required_text(value, field_name, label)
 
 
 def _column_value(raw_row, columns, field_name):
@@ -413,11 +364,11 @@ def _parse_row(raw_row, row_number, columns, epoch):
 
         status_raw, _ = _column_value(raw_row, columns, "order_status")
         order_values["order_status"] = _parse_status(
-            status_raw, "order_status", "订单状态", _ORDER_STATUS_LOOKUP,
+            status_raw, "order_status", "订单状态",
         )
         payment_raw, _ = _column_value(raw_row, columns, "payment_status")
         order_values["payment_status"] = _parse_status(
-            payment_raw, "payment_status", "支付状态", _PAYMENT_STATUS_LOOKUP,
+            payment_raw, "payment_status", "支付状态",
         )
 
         ordered_raw, _ = _column_value(raw_row, columns, "ordered_at")
@@ -434,13 +385,10 @@ def _parse_row(raw_row, row_number, columns, epoch):
         parsed.order_values = order_values
 
         customer_values = {}
-        has_profile_data = False
         for field_name in PROFILE_FIELDS:
             if field_name not in columns:
                 continue
             raw_value, _ = _column_value(raw_row, columns, field_name)
-            if not _is_blank_value(raw_value):
-                has_profile_data = True
             if field_name == "real_name":
                 customer_values[field_name] = _optional_text(raw_value, field_name, "会员备注")
             elif field_name == "member_expires_on":
@@ -460,7 +408,6 @@ def _parse_row(raw_row, row_number, columns, epoch):
                     raw_value, field_name, "未中奖次数",
                 )
         parsed.customer_values = customer_values
-        parsed.has_profile_data = has_profile_data
         parsed.order_number = order_values["order_number"]
     except RowDataError as exc:
         parsed.error_field = exc.field
@@ -470,15 +417,17 @@ def _parse_row(raw_row, row_number, columns, epoch):
 
 
 def parse_workbook(uploaded_file):
-    """Read and validate the workbook structure, returning (parsed rows, epoch)."""
-    try:
-        content = uploaded_file.read()
-    except Exception as exc:
-        raise WorkbookStructureError("无法读取上传文件，请重新选择商城导出的 Excel。") from exc
-    if not content:
+    """Stream and validate one bounded workbook, returning parsed nonblank rows."""
+    size = getattr(uploaded_file, "size", None)
+    if size == 0:
         raise WorkbookStructureError("上传文件为空，请选择商城导出的 Excel 文件。")
+    if size is not None and size > settings.CRM_IMPORT_MAX_FILE_BYTES:
+        limit_mib = settings.CRM_IMPORT_MAX_FILE_BYTES // (1024 * 1024)
+        raise WorkbookStructureError(f"文件不能超过 {limit_mib} MiB。")
+
     try:
-        workbook = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+        uploaded_file.seek(0)
+        workbook = load_workbook(uploaded_file, read_only=True, data_only=True)
     except Exception as exc:
         raise WorkbookStructureError(
             "无法解析工作簿，请上传商城导出的有效 Excel（.xlsx）文件。"
@@ -489,66 +438,85 @@ def parse_workbook(uploaded_file):
         sheet = workbook.active or workbook.worksheets[0]
         epoch = workbook.epoch
         try:
-            raw_rows = list(sheet.iter_rows(values_only=True))
+            rows = iter(sheet.iter_rows(values_only=True))
+            header_row = next(rows)
+        except StopIteration as exc:
+            raise WorkbookStructureError("工作簿为空，缺少商城导出模板表头。") from exc
+        except Exception as exc:
+            raise WorkbookStructureError("无法读取工作簿表头，文件可能已损坏。") from exc
+
+        columns = {}
+        for index, cell in enumerate(header_row):
+            header = _normalize_header(cell)
+            if not header:
+                continue
+            for field_name, expected in COLUMN_HEADERS.items():
+                if header == expected and field_name not in columns:
+                    columns[field_name] = index
+                    break
+        missing = [
+            COLUMN_HEADERS[field_name]
+            for field_name in REQUIRED_FIELDS
+            if field_name not in columns
+        ]
+        if missing:
+            raise WorkbookStructureError(
+                "工作簿不符合商城导出模板，缺少必需列：" + "、".join(missing) + "。"
+            )
+
+        parsed_rows = []
+        data_row_count = 0
+        try:
+            for row_number, raw_row in enumerate(rows, start=2):
+                row_values = list(raw_row) if raw_row is not None else []
+                if not any(not _is_blank_value(value) for value in row_values):
+                    continue
+                data_row_count += 1
+                if data_row_count > MAX_IMPORT_ROWS:
+                    raise WorkbookStructureError(
+                        f"单次导入最多支持 {MAX_IMPORT_ROWS:,} 条非空数据行。"
+                    )
+                parsed_rows.append(_parse_row(row_values, row_number, columns, epoch))
+        except WorkbookStructureError:
+            raise
         except Exception as exc:
             raise WorkbookStructureError("无法读取工作簿内容，文件可能已损坏。") from exc
+        return parsed_rows
     finally:
         workbook.close()
-    if not raw_rows:
-        raise WorkbookStructureError("工作簿为空，缺少商城导出模板表头。")
-
-    header_row = raw_rows[0]
-    columns = {}
-    for index, cell in enumerate(header_row):
-        header = _normalize_header(cell)
-        if not header:
-            continue
-        for field_name, expected in COLUMN_HEADERS.items():
-            if header == expected and field_name not in columns:
-                columns[field_name] = index
-                break
-    missing = [
-        COLUMN_HEADERS[field_name]
-        for field_name in REQUIRED_FIELDS
-        if field_name not in columns
-    ]
-    if missing:
-        raise WorkbookStructureError(
-            "工作簿不符合商城导出模板，缺少必需列：" + "、".join(missing) + "。"
-        )
-
-    parsed_rows = []
-    for row_number, raw_row in enumerate(raw_rows[1:], start=2):
-        row_values = list(raw_row) if raw_row is not None else []
-        if not any(not _is_blank_value(value) for value in row_values):
-            continue
-        parsed_rows.append(_parse_row(row_values, row_number, columns, epoch))
-    return parsed_rows
 
 
 def _apply_valid_row(parsed, now):
     """Apply one winning valid row in its own transaction."""
     with transaction.atomic():
+        existing_order = OnlineOrder.objects.select_for_update().filter(
+            order_number=parsed.order_number,
+        ).first()
+        if existing_order is not None and existing_order.source == OnlineOrder.Source.APP_MANUAL:
+            raise CrossSourceOrderConflict
         customer, customer_created = Customer.objects.get_or_create(
             mall_username=parsed.mall_username,
             defaults={
                 **parsed.customer_values,
+                "source": Customer.Source.MALL_IMPORT,
                 "profile_imported_at": now,
             },
         )
         if not customer_created:
             update_fields = []
-            if parsed.has_profile_data:
-                for field_name, value in parsed.customer_values.items():
-                    if getattr(customer, field_name) != value:
-                        setattr(customer, field_name, value)
-                        update_fields.append(field_name)
+            for field_name, value in parsed.customer_values.items():
+                # Empty source cells mean "not supplied" and preserve the prior
+                # profile value; zero remains a real value and is still applied.
+                if value is not None and getattr(customer, field_name) != value:
+                    setattr(customer, field_name, value)
+                    update_fields.append(field_name)
             customer.profile_imported_at = now
             update_fields.extend(["profile_imported_at", "updated_at"])
             customer.save(update_fields=list(dict.fromkeys(update_fields)))
 
         defaults = dict(parsed.order_values)
         defaults["customer"] = customer
+        defaults["source"] = OnlineOrder.Source.MALL_IMPORT
         _order, order_created = OnlineOrder.objects.update_or_create(
             order_number=parsed.order_number,
             defaults=defaults,
@@ -591,6 +559,14 @@ def import_customers_and_orders(uploaded_file, *, actor):
             continue
         try:
             customer_id, customer_created, order_created = _apply_valid_row(parsed, now)
+        except CrossSourceOrderConflict:
+            row_errors.append({
+                "row": parsed.row_number,
+                "order_number": parsed.order_number,
+                "field": "order_number",
+                "message": "订单编号已属于 App 手工订单，本次未覆盖或转移该订单。",
+            })
+            continue
         except IntegrityError:
             row_errors.append({
                 "row": parsed.row_number,

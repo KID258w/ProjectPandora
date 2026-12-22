@@ -123,6 +123,13 @@ BUSINESS_ATTACHMENT_MAX_BYTES = int(os.getenv(
     "BUSINESS_ATTACHMENT_MAX_BYTES",
     os.getenv("COMPANY_ITEM_ATTACHMENT_MAX_BYTES", str(10 * 1024 * 1024)),
 ))
+# CRM imports are capped independently from attachment uploads. The 100 MiB
+# default supports the agreed 50,000-row ceiling; tune it after a populated mall
+# export is available.
+CRM_IMPORT_MAX_FILE_BYTES = int(os.getenv(
+    "CRM_IMPORT_MAX_FILE_BYTES",
+    str(100 * 1024 * 1024),
+))
 # Allow a 10 MiB contract file plus multipart boundaries and form fields.
 DATA_UPLOAD_MAX_MEMORY_SIZE = 12 * 1024 * 1024
 BUSINESS_ATTACHMENT_COS_TIMEOUT_SECONDS = min(

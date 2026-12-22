@@ -13,7 +13,8 @@ from apps.accounts.app_audit import record_app_operation
 from apps.accounts.audit import record_audit
 from apps.accounts.models import AdminAuditLog, AppOperationAuditLog
 
-from .models import Customer, OnlineOrder
+from .models import Customer, CustomerFollowUp, OnlineOrder
+from .statuses import NORMAL_ORDER_STATUS_VALUES, PAYMENT_STATUS_FILTER_GROUPS
 
 BUSINESS_ZONE = ZoneInfo("Asia/Shanghai")
 
@@ -29,7 +30,11 @@ class Conflict(APIException):
 def customer_data(customer):
     return {
         "id": customer.pk,
+        "source": customer.source,
         "mall_username": customer.mall_username,
+        "manual_display_name": customer.manual_display_name,
+        "contact_phone": customer.contact_phone,
+        "profile_note": customer.profile_note,
         "real_name": customer.real_name or None,
         "display_name": customer.display_name,
         "member_expires_on": customer.member_expires_on,
@@ -47,6 +52,7 @@ def order_data(order):
     return {
         "id": order.pk,
         "customer_id": order.customer_id,
+        "source": order.source,
         "order_number": order.order_number,
         "recipient_name": order.recipient_name,
         "recipient_phone": order.recipient_phone,
@@ -98,6 +104,20 @@ def order_audit_snapshot(order):
     }
 
 
+def app_order_operation_snapshot(order):
+    """Keep App CRM operation history limited to non-sensitive order fields."""
+    return {
+        "customer_id": order.customer_id,
+        "order_number": order.order_number,
+        "goods_info": order.goods_info,
+        "order_amount": str(order.order_amount),
+        "paid_amount": str(order.paid_amount),
+        "order_status": order.order_status,
+        "payment_status": order.payment_status,
+        "ordered_at": order.ordered_at.isoformat() if order.ordered_at else None,
+    }
+
+
 # ---- 查询参数解析与过滤 ----
 
 def _parse_nonneg_decimal_param(raw, field):
@@ -134,15 +154,20 @@ def _parse_order_time_bound(raw, field, *, end_of_day=False):
     return parsed
 
 
-def filtered_customers(params, queryset=None):
-    """Apply agreed search, filters and verified-first stable ordering."""
+def filtered_customers(params, queryset=None, *, order_source=None, include_manual_names=False):
+    """Apply agreed search, filters and stable ordering by name availability."""
     queryset = Customer.objects.all() if queryset is None else queryset
     keyword = (params.get("keyword") or "").strip()
     if keyword:
+        order_phone = Q(online_orders__recipient_phone__icontains=keyword)
+        if order_source is not None:
+            order_phone &= Q(online_orders__source=order_source)
         queryset = queryset.filter(
             Q(real_name__icontains=keyword)
             | Q(mall_username__icontains=keyword)
-            | Q(online_orders__recipient_phone__icontains=keyword)
+            | Q(manual_display_name__icontains=keyword)
+            | Q(contact_phone__icontains=keyword)
+            | order_phone
         ).distinct()
 
     membership = params.get("membership")
@@ -161,6 +186,12 @@ def filtered_customers(params, queryset=None):
     if real_name not in ("all", "verified", "unverified"):
         raise ValidationError({"real_name": "应为 all、verified 或 unverified。"})
     verified_q = Q(real_name__isnull=False) & ~Q(real_name="")
+    if include_manual_names:
+        verified_q |= (
+            Q(source=Customer.Source.APP_MANUAL)
+            & Q(manual_display_name__isnull=False)
+            & ~Q(manual_display_name="")
+        )
     if real_name == "verified":
         queryset = queryset.filter(verified_q)
     elif real_name == "unverified":
@@ -173,7 +204,12 @@ def filtered_customers(params, queryset=None):
             output_field=IntegerField(),
         ),
         _display_sort=Lower(
-            Coalesce(NullIf("real_name", Value("")), "mall_username")
+            Coalesce(
+                NullIf("real_name", Value("")),
+                NullIf("mall_username", Value("")),
+                "manual_display_name",
+                Value(""),
+            )
         ),
     ).order_by("-_has_real_name", "_display_sort", "id")
 
@@ -190,17 +226,26 @@ def filtered_orders(params, queryset=None):
             | Q(transaction_number__icontains=keyword)
         )
 
-    order_status = params.get("order_status")
-    if order_status not in (None, ""):
-        if order_status not in OnlineOrder.OrderStatus.values:
-            raise ValidationError({"order_status": "应为 normal 或 abnormal。"})
-        queryset = queryset.filter(order_status=order_status)
+    order_status = (params.get("order_status") or "").strip()
+    if order_status:
+        if order_status not in ("normal", "other"):
+            raise ValidationError({"order_status": "应为 normal 或 other。"})
+        normal_statuses = {status.casefold() for status in NORMAL_ORDER_STATUS_VALUES}
+        queryset = queryset.alias(_crm_order_status_lower=Lower("order_status"))
+        if order_status == "normal":
+            queryset = queryset.filter(_crm_order_status_lower__in=normal_statuses)
+        else:
+            queryset = queryset.exclude(_crm_order_status_lower__in=normal_statuses)
 
-    payment_status = params.get("payment_status")
-    if payment_status not in (None, ""):
-        if payment_status not in OnlineOrder.PaymentStatus.values:
+    payment_status = (params.get("payment_status") or "").strip()
+    if payment_status:
+        if payment_status not in ("paid", "unpaid"):
             raise ValidationError({"payment_status": "应为 paid 或 unpaid。"})
-        queryset = queryset.filter(payment_status=payment_status)
+        payment_filter = Q()
+        for raw_status, group in PAYMENT_STATUS_FILTER_GROUPS.items():
+            if group == payment_status:
+                payment_filter |= Q(payment_status__iexact=raw_status)
+        queryset = queryset.filter(payment_filter)
 
     amount_min = _parse_nonneg_decimal_param(params.get("amount_min"), "amount_min")
     amount_max = _parse_nonneg_decimal_param(params.get("amount_max"), "amount_max")
@@ -229,8 +274,10 @@ def filtered_orders(params, queryset=None):
 
 # ---- 资源读取与写操作 ----
 
-def require_customer(customer_id, *, lock=False):
+def require_customer(customer_id, *, lock=False, source=None):
     queryset = Customer.objects.filter(pk=customer_id)
+    if source is not None:
+        queryset = queryset.filter(source=source)
     if lock:
         queryset = queryset.select_for_update()
     customer = queryset.first()
@@ -239,8 +286,10 @@ def require_customer(customer_id, *, lock=False):
     return customer
 
 
-def require_order(order_id, *, lock=False):
+def require_order(order_id, *, lock=False, source=None):
     queryset = OnlineOrder.objects.select_related("customer").filter(pk=order_id)
+    if source is not None:
+        queryset = queryset.filter(source=source)
     if lock:
         queryset = queryset.select_for_update()
     order = queryset.first()
@@ -276,6 +325,147 @@ def delete_customer(customer, actor):
         record_audit(
             actor=actor, module=AdminAuditLog.Module.CRM, action="delete",
             object_type="crm_customer", object_id=deleted_id, before=before,
+        )
+    return deleted_id
+
+
+def _app_customer_snapshot(customer):
+    """Audit identifiers and changed field names without copying customer PII."""
+    return {"customer_id": customer.pk, "source": customer.source}
+
+
+def create_app_customer(values, actor):
+    with transaction.atomic():
+        customer = Customer.objects.create(
+            source=Customer.Source.APP_MANUAL,
+            mall_username=None,
+            **values,
+        )
+        record_app_operation(
+            actor=actor, module=AppOperationAuditLog.Module.CRM, action="create",
+            object_type="crm_customer", object_id=customer.pk,
+            object_label=f"客户档案 #{customer.pk}",
+            before={}, after=_app_customer_snapshot(customer),
+            changed_fields=["source", "manual_display_name", "contact_phone", "profile_note"],
+        )
+    return customer
+
+
+def update_app_customer(customer, values, actor):
+    allowed = (
+        {"manual_display_name", "contact_phone", "profile_note"}
+        if customer.source == Customer.Source.APP_MANUAL
+        else {
+            "real_name", "member_expires_on", "member_saved_amount",
+            "member_activity_count", "member_unwon_count",
+        }
+    )
+    if set(values) - allowed:
+        raise ValidationError("不允许修改该客户来源的这些字段。")
+    if not values:
+        return customer
+    with transaction.atomic():
+        locked = require_customer(customer.pk, lock=True)
+        if locked.source != customer.source:
+            raise ValidationError("客户来源已变化，请刷新后重试。")
+        before = _app_customer_snapshot(locked)
+        for field, value in values.items():
+            setattr(locked, field, value)
+        locked.save(update_fields=[*values.keys(), "updated_at"])
+        record_app_operation(
+            actor=actor, module=AppOperationAuditLog.Module.CRM, action="update",
+            object_type="crm_customer", object_id=locked.pk,
+            object_label=f"客户档案 #{locked.pk}", before=before,
+            after=_app_customer_snapshot(locked), changed_fields=list(values),
+        )
+    return locked
+
+
+def delete_app_customer(customer, actor):
+    with transaction.atomic():
+        locked = require_customer(customer.pk, lock=True)
+        before = _app_customer_snapshot(locked)
+        deleted_id = locked.pk
+        locked.delete()
+        record_app_operation(
+            actor=actor, module=AppOperationAuditLog.Module.CRM, action="delete",
+            object_type="crm_customer", object_id=deleted_id,
+            object_label=f"客户档案 #{deleted_id}", before=before, after={},
+        )
+    return deleted_id
+
+
+def followup_data(followup):
+    return followup
+
+
+def require_followup(customer_id, followup_id, *, lock=False):
+    queryset = CustomerFollowUp.objects.select_related("created_by").filter(
+        customer_id=customer_id, pk=followup_id,
+    )
+    if lock:
+        queryset = queryset.select_for_update()
+    followup = queryset.first()
+    if followup is None:
+        raise NotFound("客户跟进记录不存在。")
+    return followup
+
+
+def _app_followup_snapshot(followup):
+    """Keep follow-up text out of the operation audit payload."""
+    return {
+        "customer_id": followup.customer_id,
+        "follow_up_id": followup.pk,
+        "followed_up_at": followup.followed_up_at.isoformat(),
+        "created_by_id": followup.created_by_id,
+    }
+
+
+def create_app_followup(customer, values, actor):
+    with transaction.atomic():
+        followup = CustomerFollowUp.objects.create(
+            customer=customer, created_by=actor, **values,
+        )
+        record_app_operation(
+            actor=actor, module=AppOperationAuditLog.Module.CRM, action="create",
+            object_type="crm_followup", object_id=followup.pk,
+            object_label=f"客户 #{customer.pk} 跟进记录 #{followup.pk}",
+            before={}, after=_app_followup_snapshot(followup),
+            changed_fields=["title", "followed_up_at", "content", "association_note"],
+        )
+    return followup
+
+
+def update_app_followup(followup, values, actor):
+    if not values:
+        return followup
+    with transaction.atomic():
+        locked = require_followup(followup.customer_id, followup.pk, lock=True)
+        before = _app_followup_snapshot(locked)
+        for field, value in values.items():
+            setattr(locked, field, value)
+        locked.save(update_fields=[*values.keys(), "updated_at"])
+        record_app_operation(
+            actor=actor, module=AppOperationAuditLog.Module.CRM, action="update",
+            object_type="crm_followup", object_id=locked.pk,
+            object_label=f"客户 #{locked.customer_id} 跟进记录 #{locked.pk}",
+            before=before, after=_app_followup_snapshot(locked), changed_fields=list(values),
+        )
+    return locked
+
+
+def delete_app_followup(followup, actor):
+    with transaction.atomic():
+        locked = require_followup(followup.customer_id, followup.pk, lock=True)
+        before = _app_followup_snapshot(locked)
+        deleted_id = locked.pk
+        customer_id = locked.customer_id
+        locked.delete()
+        record_app_operation(
+            actor=actor, module=AppOperationAuditLog.Module.CRM, action="delete",
+            object_type="crm_followup", object_id=deleted_id,
+            object_label=f"客户 #{customer_id} 跟进记录 #{deleted_id}",
+            before=before, after={},
         )
     return deleted_id
 
@@ -320,22 +510,50 @@ def create_app_order(customer, values, actor):
         with transaction.atomic():
             if OnlineOrder.objects.filter(order_number=values["order_number"]).exists():
                 raise Conflict(conflict_detail)
-            order = OnlineOrder.objects.create(customer=customer, **values)
+            order = OnlineOrder.objects.create(
+                customer=customer, source=OnlineOrder.Source.APP_MANUAL, **values,
+            )
             record_app_operation(
                 actor=actor, module=AppOperationAuditLog.Module.CRM, action="create",
                 object_type="crm_order", object_id=order.pk, object_label=order.order_number,
-                before={},
-                after={
-                    "customer_id": order.customer_id,
-                    "order_number": order.order_number,
-                    "goods_info": order.goods_info,
-                    "order_amount": order.order_amount,
-                    "paid_amount": order.paid_amount,
-                    "order_status": order.order_status,
-                    "payment_status": order.payment_status,
-                    "ordered_at": order.ordered_at,
-                },
+                before={}, after=app_order_operation_snapshot(order),
             )
     except IntegrityError as exc:
         raise Conflict(conflict_detail) from exc
     return order
+
+
+def update_app_order(order, values, actor):
+    if not values:
+        return order
+    conflict_detail = {"order_number": "订单编号已存在，请检查后重试。"}
+    try:
+        with transaction.atomic():
+            locked = require_order(order.pk, lock=True)
+            before = app_order_operation_snapshot(locked)
+            for field, value in values.items():
+                setattr(locked, field, value)
+            locked.save(update_fields=[*values.keys(), "updated_at"])
+            record_app_operation(
+                actor=actor, module=AppOperationAuditLog.Module.CRM, action="update",
+                object_type="crm_order", object_id=locked.pk, object_label=locked.order_number,
+                before=before, after=app_order_operation_snapshot(locked),
+            )
+    except IntegrityError as exc:
+        raise Conflict(conflict_detail) from exc
+    return locked
+
+
+def delete_app_order(order, actor):
+    with transaction.atomic():
+        locked = require_order(order.pk, lock=True)
+        before = app_order_operation_snapshot(locked)
+        deleted_id = locked.pk
+        label = locked.order_number
+        locked.delete()
+        record_app_operation(
+            actor=actor, module=AppOperationAuditLog.Module.CRM, action="delete",
+            object_type="crm_order", object_id=deleted_id, object_label=label,
+            before=before, after={},
+        )
+    return deleted_id

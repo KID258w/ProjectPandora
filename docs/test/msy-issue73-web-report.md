@@ -32,4 +32,4 @@ Chromium 验收覆盖未登录路由保护、实名优先排序、会员筛选�
 
 - Chromium 流程通过本地模拟 API 验证页面请求参数、交互和反馈。另用虚构账号、真实 JWT 与 Django APIClient 在隔离内存库验证接口及权限；尚未进行浏览器连接正常迁移数据库的完整端到端联调。
 - 仓库需求说明提供的商城模板只有表头；没有实际商城订单工作簿。本次验证了 `.xlsx` 选择和逐行错误反馈界面，未据此声称实际 Excel 字段/状态解析已核验。
-- 已合入 `dev` 的后端 PR [#76](https://github.com/KID258w/ProjectPandora/pull/76) 的 `CI Backend` 迁移检查失败：`accounts` 中 `0015_alter_adminauditlog_module_and_more` 与 `0015_alter_appoperationauditlog_module` 形成两个迁移叶节点；该任务的后续迁移和自动化测试步骤因此被跳过。Web PR 可按已合入后端的 API 契约开发，但真实联调与合并门禁需待后端解决迁移冲突后再验证。
+- 已合入 `dev` 的后端 PR [#76](https://github.com/KID258w/ProjectPandora/pull/76) 当时因 `accounts` 中两个 `0015` 迁移叶节点导致 `CI Backend` 迁移检查失败，后续迁移和自动化测试步骤因此被跳过。本地修复新增合并迁移 `0016_merge_crm_audit_migrations.py` 收敛这两个分支；合并迁移后的检查与正常数据库联调仍待执行。

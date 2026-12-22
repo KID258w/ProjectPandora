@@ -61,7 +61,7 @@ Customer/order list endpoints use the existing pagination and response envelope.
 Physical table and column proposals are listed in `docs/backend/database-design.md`.
 
 1. `crm_customer`: a mall customer, independent of `accounts_user`. `mall_username` is the assumed unique external identity. Stores the mall profile fields and timestamps.
-2. `crm_online_order`: one order belonging to one CRM customer. `order_number` has a global unique constraint. Contains order/transaction number, goods, amounts, normalized states, order time, recipient, shipping address, carrier, and tracking number.
+2. `crm_online_order`: one order belonging to one CRM customer. `order_number` has a global unique constraint. Contains order/transaction number, goods, amounts, raw detailed order/payment status text, order time, recipient, shipping address, carrier, and tracking number. The order filter groups known normal statuses as `normal` and every other source status as `other`; payment filters remain `paid/unpaid`. These filters do not replace stored/displayed status text.
 3. `crm_offline_business`: shared business/activity data, one principal staff `User`, many participant staff users, type, name, occurrence time, description, and timestamps.
 4. `crm_business_customer`: unique link between one offline business and one customer, containing that customer's quantity/headcount, amount, note, and timestamps. Amount is non-negative and allows zero.
 
@@ -72,9 +72,10 @@ Membership validity is derived from the latest imported expiry date, not a separ
 - Accept only the supported Excel template/workbook structure. Validate the header mapping before processing data rows.
 - Parse and validate rows before applying them. A missing mall username or required order value is a row error. A structurally unreadable workbook is rejected without writes.
 - Process valid rows transactionally per row and return the source row number, order number when available, result (`created`, `updated`, `skipped`, `invalid`), and a readable validation reason. Partial success is explicit; do not silently drop rows.
-- Match customers by normalized exact `mall_username` (trim surrounding whitespace only); do not merge customers by name or phone. Customer profile columns reflect the latest import; an import is the source of truth for those columns. A user-name rename is not auto-merged.
+- Stream the `.xlsx` worksheet in read-only mode. Accept at most 50,000 nonblank order rows and reject an oversized file or row count before any database write. The file-size limit defaults to 100 MiB through `CRM_IMPORT_MAX_FILE_BYTES`; keep the Web client and production reverse-proxy limits synchronized if the setting changes.
+- Match customers by normalized exact `mall_username` (trim surrounding whitespace only); do not merge customers by name or phone. Update existing customer profile fields only when the imported cell has a value; blank cells preserve prior values, while numeric `0` remains a valid update. New customers retain `NULL` for blank fields. A user-name rename is not auto-merged.
 - Enforce the global order-number unique constraint in the database and handle concurrent import/manual-create collisions with an update or a conflict response according to source. Within one file, the last valid occurrence of a duplicate order number wins.
-- For a customer appearing on multiple rows, update the profile from the latest row carrying profile data; retain existing online orders not present in the new file. The first real file review must verify whether blanks mean “clear value” or “not provided” for each profile column.
+- For a customer appearing on multiple rows, apply each nonblank profile value from the latest valid row carrying it; blank cells preserve existing values and numeric `0` remains valid. Retain existing online orders not present in the new file.
 - Manual App order creation rejects a duplicate order number with `409`; later Web import updates that order according to the import rule.
 
 ## Offline Business Relationship and Deletion
@@ -94,7 +95,8 @@ Membership validity is derived from the latest imported expiry date, not a separ
 
 ## Open Implementation Checks
 
-- The supplied export contains only headers. Verify the real workbook's required columns, raw order/payment state values, date/time formats, and membership-field blank semantics before finalizing parser mappings.
+- The supplied workbook has only headers. Validate required columns, raw order/payment state values, and date/time formats against a populated export. Blank membership cells preserve prior values per field; numeric `0` is a value.
+
 - The product assumption is that mall username is unique and stable. If sample data disproves this, stop matching by that field and obtain a confirmed key before implementation proceeds.
 - Existing Web audit behavior and whether its log already captures import and CRUD operations should be confirmed during integration; this change does not establish a new retention policy.
 

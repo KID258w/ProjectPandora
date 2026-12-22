@@ -114,29 +114,24 @@ class OfflineBusinessTests(TestCase):
         self.assertEqual(result.status_code, 201)
         self.assertEqual(result.data["data"]["customer_details"][0]["customer_id"], self.first.pk)
 
-    def test_eligibility_uses_shanghai_day_and_checks_every_customer_atomically(self):
+    def test_customer_candidates_and_business_links_ignore_membership(self):
         shanghai_midnight = datetime(2026, 12, 18, 16, tzinfo=UTC)
         end_date = shanghai_midnight.date() + timedelta(days=1)
         customer_model().objects.filter(pk=self.first.pk).update(member_expires_on=end_date)
         customer_model().objects.filter(pk=self.expired.pk).update(member_expires_on=end_date - timedelta(days=1))
         with patch("django.utils.timezone.now", return_value=shanghai_midnight):
-            candidates = self.api.get(f"{self.base}eligible-customers/", {"keyword": "first", "page_size": 1})
+            candidates = self.api.get(f"{self.base}customer-candidates/", {"keyword": "first", "page_size": 1})
             self.assertEqual(candidates.status_code, 200)
             self.assertEqual([row["id"] for row in candidates.data["data"]["results"]], [self.first.pk])
             self.assertEqual(candidates.data["data"]["results"][0]["membership_status"], "active")
-            invalid = self.api.post(
+            created = self.api.post(
                 self.list_url(), self.payload(self.first, self.expired, self.unnamed, self.non_member), format="json"
             )
-            self.assertEqual(invalid.status_code, 400)
-            self.assertSetEqual(
-                {int(key) for key in invalid.data["data"]["customer_details"]},
-                {self.expired.pk, self.unnamed.pk, self.non_member.pk},
-            )
-            self.assertFalse(OfflineBusiness.objects.exists())
-            self.create(self.first)
+            self.assertEqual(created.status_code, 201, created.data)
+            self.assertEqual(created.data["data"]["customer_count"], 4)
         with patch("django.utils.timezone.now", return_value=shanghai_midnight + timedelta(days=1)):
-            candidates = self.api.get(f"{self.base}eligible-customers/", {"keyword": "first"})
-            self.assertEqual(candidates.data["data"]["count"], 0)
+            candidates = self.api.get(f"{self.base}customer-candidates/", {"keyword": "first"})
+            self.assertEqual(candidates.data["data"]["count"], 1)
             self.assertEqual(self.api.get(self.list_url(self.first)).data["data"]["count"], 1)
 
     def test_shared_edits_and_per_customer_edits_stay_in_scope(self):
@@ -155,17 +150,14 @@ class OfflineBusinessTests(TestCase):
         missing = self.api.patch(self.link_url(business_id, self.expired), {"quantity": 6}, format="json")
         self.assertEqual(missing.status_code, 404)
 
-    def test_collection_patch_revalidates_additions_and_preserves_expired_history(self):
+    def test_collection_patch_accepts_customers_without_membership(self):
         business_id = self.create(self.first)["id"]
         customer_model().objects.filter(pk=self.first.pk).update(member_expires_on=timezone.localdate() - timedelta(days=1))
-        invalid = self.api.patch(self.business_url(business_id), self.payload(self.first, self.expired), format="json")
-        self.assertEqual(invalid.status_code, 400)
-        self.assertEqual(OfflineBusinessCustomer.objects.count(), 1)
         incomplete = self.api.patch(
             self.business_url(business_id), {"customer_details": [{"customer_id": self.second.pk}]}, format="json",
         )
         self.assertEqual(incomplete.status_code, 400)
-        valid = self.api.patch(self.business_url(business_id), self.payload(self.first, self.second), format="json")
+        valid = self.api.patch(self.business_url(business_id), self.payload(self.first, self.expired), format="json")
         self.assertEqual(valid.status_code, 200, valid.data)
         self.assertEqual(valid.data["data"]["customer_count"], 2)
 

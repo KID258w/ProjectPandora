@@ -55,13 +55,15 @@ class OfflineBusinessPatch(OfflineBusinessInput):
         return fields
 
 
-class EligibleCustomerSerializer(serializers.Serializer):
+class CustomerCandidateSerializer(serializers.Serializer):
     id = serializers.IntegerField()
-    mall_username = serializers.CharField()
-    real_name = serializers.CharField()
-    display_name = serializers.CharField(source="real_name")
-    member_expires_on = serializers.DateField()
-    membership_status = serializers.ChoiceField(choices=["active"], default="active")
+    source = serializers.CharField()
+    mall_username = serializers.CharField(allow_null=True)
+    manual_display_name = serializers.CharField(allow_null=True)
+    real_name = serializers.CharField(allow_null=True)
+    contact_phone = serializers.CharField(allow_null=True)
+    display_name = serializers.CharField()
+    membership_status = serializers.CharField()
 
 
 class StaffReferenceSerializer(serializers.Serializer):
@@ -71,8 +73,11 @@ class StaffReferenceSerializer(serializers.Serializer):
 
 class CustomerReferenceSerializer(serializers.Serializer):
     id = serializers.IntegerField()
-    mall_username = serializers.CharField()
+    source = serializers.CharField()
+    mall_username = serializers.CharField(allow_null=True)
+    manual_display_name = serializers.CharField(allow_null=True)
     real_name = serializers.CharField(allow_null=True)
+    display_name = serializers.CharField()
 
 
 class CustomerDetailSerializer(serializers.Serializer):
@@ -84,6 +89,7 @@ class CustomerDetailSerializer(serializers.Serializer):
 
 
 class OfflineBusinessSerializer(serializers.ModelSerializer):
+    entry_source = serializers.CharField(read_only=True)
     primary_responsible_id = serializers.IntegerField(read_only=True)
     primary_responsible = StaffReferenceSerializer(read_only=True)
     participant_ids = serializers.SerializerMethodField()
@@ -94,7 +100,7 @@ class OfflineBusinessSerializer(serializers.ModelSerializer):
     class Meta:
         model = OfflineBusiness
         fields = [
-            "id", "business_type", "name", "occurred_at", "primary_responsible_id",
+            "id", "business_type", "entry_source", "name", "occurred_at", "primary_responsible_id",
             "primary_responsible", "participant_ids", "participants", "description",
             "customer_count", "customer_details", "created_at", "updated_at",
         ]

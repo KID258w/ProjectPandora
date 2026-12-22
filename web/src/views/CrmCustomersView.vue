@@ -1,9 +1,10 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, h, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { adminApi, getApiErrorMessage, unwrapResponse } from '../services/http'
 import {
-  CUSTOMER_PAGE_SIZE, ORDER_PAGE_SIZE, buildCustomerQuery, buildOrderQuery, formatCrmDate,
+  CUSTOMER_PAGE_SIZE, ORDER_PAGE_SIZE, MAX_IMPORT_FILE_BYTES, MAX_IMPORT_ROWS,
+  buildCustomerQuery, buildOrderQuery, formatCrmDate,
   formatCrmMoney, getMembershipLabel, getOrderFilterError, getOrderStatusLabel,
   getPaymentStatusLabel, importCounts, isSupportedImportFile,
 } from '../services/crm'
@@ -48,8 +49,8 @@ const orderRules = {
   goods_info: [{ required: true, whitespace: true, message: '请填写商品信息', trigger: 'blur' }],
   order_amount: [{ validator: validateNonNegative('订单金额'), trigger: 'blur' }],
   paid_amount: [{ validator: validateNonNegative('实付金额'), trigger: 'blur' }],
-  order_status: [{ required: true, message: '请选择订单状态', trigger: 'change' }],
-  payment_status: [{ required: true, message: '请选择支付状态', trigger: 'change' }],
+  order_status: [{ required: true, whitespace: true, message: '请输入订单状态', trigger: 'blur' }],
+  payment_status: [{ required: true, whitespace: true, message: '请输入支付状态', trigger: 'blur' }],
   ordered_at: [{ required: true, message: '请选择下单时间', trigger: 'change' }],
 }
 
@@ -82,7 +83,7 @@ function emptyOrderForm() {
   return {
     order_number: '', recipient_name: '', recipient_phone: '', shipping_address: '', transaction_number: '',
     courier_company: '', tracking_number: '', goods_info: '', order_amount: '', paid_amount: '',
-    order_status: 'normal', payment_status: 'unpaid', ordered_at: '',
+    order_status: '', payment_status: '', ordered_at: '',
   }
 }
 
@@ -217,18 +218,57 @@ async function deleteCustomer() {
   const name = detailCustomer.value.display_name || detailCustomer.value.mall_username
   try {
     await ElMessageBox.confirm(
-      `确定删除客户“${name}”吗？此操作将永久删除该客户档案和其全部线上订单，并移除其线下业务关联；若共享线下业务仍关联其他客户，该业务及其他客户明细会保留。`,
-      '删除客户及关联数据',
-      { type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消', distinguishCancelAndClose: true },
+      customerDeletePrompt(name),
+      '删除客户档案',
+      {
+        customClass: 'company-item-action-dialog company-item-action-dialog--crm-delete',
+        modalClass: 'operation-feedback-mask',
+        confirmButtonText: '永久删除客户',
+        cancelButtonText: '保留客户',
+        confirmButtonClass: 'company-item-action__confirm',
+        cancelButtonClass: 'company-item-action__cancel',
+        showClose: false,
+        closeOnClickModal: false,
+        closeOnPressEscape: true,
+        lockScroll: true,
+      },
     )
     await adminApi.deleteCrmCustomer(detailCustomerId.value)
-    ElMessage.success('客户档案及关联线上订单已删除')
+    ElMessage.success('客户档案及关联数据已删除')
     detailVisible.value = false
     detailCustomer.value = null
     await loadCustomers()
   } catch (error) {
     if (error !== 'cancel' && error !== 'close') ElMessage.error(getApiErrorMessage(error))
   }
+}
+
+function customerDeletePrompt(name) {
+  const entries = ['客户档案', '全部线上订单', '全部跟进记录', '该客户关联的线下业务明细']
+  return h('div', { class: 'company-item-action company-item-action--crm-delete' }, [
+    h('div', { class: 'company-item-action__heading' }, [
+      h('span', { class: 'company-item-action__icon', 'aria-hidden': 'true' }, '!'),
+      h('div', { class: 'company-item-action__heading-copy' }, [
+        h('p', { class: 'company-item-action__eyebrow' }, '永久操作 · 无法撤销'),
+        h('h2', { class: 'company-item-action__title' }, '确定删除这个客户？'),
+      ]),
+    ]),
+    h('div', { class: 'company-item-action__item crm-customer-delete__customer' }, [
+      h('span', '客户档案'),
+      h('strong', name),
+    ]),
+    h('div', { class: 'crm-customer-delete__scope' }, [
+      h('p', '以下内容将一并永久删除'),
+      h('ul', entries.map((entry) => h('li', [
+        h('span', { class: 'crm-customer-delete__dot', 'aria-hidden': 'true' }),
+        h('span', entry),
+      ]))),
+    ]),
+    h('div', { class: 'company-item-action__note crm-customer-delete__note' }, [
+      h('span', { 'aria-hidden': 'true' }, 'i'),
+      h('p', '共享线下业务如果还关联其他客户，会保留业务记录和其他客户的明细。'),
+    ]),
+  ])
 }
 
 function openOrderEditor(order) {
@@ -298,9 +338,19 @@ function selectImportFile(event) {
   importError.value = ''
   importResult.value = null
   if (!file) return
+  if (!file.size) {
+    importFile.value = null
+    importError.value = '所选文件为空，请重新选择。'
+    return
+  }
+  if (file.size > MAX_IMPORT_FILE_BYTES) {
+    importFile.value = null
+    importError.value = `文件不能超过 ${MAX_IMPORT_FILE_BYTES / 1024 / 1024} MiB。`
+    return
+  }
   if (!isSupportedImportFile(file)) {
     importFile.value = null
-    importError.value = file.size ? '后端当前只接受有效的 .xlsx 工作簿；.xls 文件无法解析。' : '所选文件为空，请重新选择。'
+    importError.value = '请选择有效的 .xlsx 工作簿；旧式 .xls 文件无法解析。'
     return
   }
   importFile.value = file
@@ -397,7 +447,7 @@ onMounted(loadCustomers)
             <div class="crm-section-heading"><div><h2>线上订单</h2><p>订单金额与下单日期筛选边界均包含。</p></div><span class="crm-order-total">{{ orderTotal }} 笔</span></div>
             <div class="crm-order-filters">
               <el-input v-model="orderFilters.keyword" clearable class="crm-order-keyword" placeholder="订单编号 / 商品 / 交易单号" @keyup.enter="loadOrders(1)" />
-              <el-select v-model="orderFilters.order_status" clearable class="crm-select" placeholder="全部订单状态"><el-option label="正常" value="normal" /><el-option label="异常" value="abnormal" /></el-select>
+              <el-select v-model="orderFilters.order_status" clearable class="crm-select" placeholder="全部订单状态"><el-option label="正常" value="normal" /><el-option label="其它状态" value="other" /></el-select>
               <el-select v-model="orderFilters.payment_status" clearable class="crm-select" placeholder="全部支付状态"><el-option label="已支付" value="paid" /><el-option label="未支付" value="unpaid" /></el-select>
               <el-input v-model="orderFilters.amount_min" class="crm-amount" inputmode="decimal" placeholder="最低金额" />
               <span class="crm-range-separator">至</span>
@@ -415,8 +465,8 @@ onMounted(loadCustomers)
               <el-table-column label="收货信息" min-width="190" show-overflow-tooltip><template #default="{ row }">{{ [row.recipient_name, row.recipient_phone, row.shipping_address].filter(Boolean).join(' · ') || '—' }}</template></el-table-column>
               <el-table-column label="物流信息" min-width="170" show-overflow-tooltip><template #default="{ row }">{{ [row.courier_company, row.tracking_number].filter(Boolean).join(' · ') || '—' }}</template></el-table-column>
               <el-table-column label="金额 / 实付" width="165"><template #default="{ row }"><div class="crm-money-cell"><strong>{{ formatCrmMoney(row.order_amount) }}</strong><span>实付 {{ formatCrmMoney(row.paid_amount) }}</span></div></template></el-table-column>
-              <el-table-column label="订单状态" width="100"><template #default="{ row }"><el-tag :type="row.order_status === 'normal' ? 'success' : 'danger'" effect="light">{{ getOrderStatusLabel(row.order_status) }}</el-tag></template></el-table-column>
-              <el-table-column label="支付状态" width="100"><template #default="{ row }"><el-tag :type="row.payment_status === 'paid' ? 'success' : 'info'" effect="light">{{ getPaymentStatusLabel(row.payment_status) }}</el-tag></template></el-table-column>
+              <el-table-column label="订单状态" min-width="125" show-overflow-tooltip><template #default="{ row }"><el-tag type="info" effect="light">{{ getOrderStatusLabel(row.order_status) }}</el-tag></template></el-table-column>
+              <el-table-column label="支付状态" min-width="125" show-overflow-tooltip><template #default="{ row }"><el-tag type="info" effect="light">{{ getPaymentStatusLabel(row.payment_status) }}</el-tag></template></el-table-column>
               <el-table-column label="下单时间" width="155"><template #default="{ row }">{{ formatCrmDate(row.ordered_at) }}</template></el-table-column>
               <el-table-column label="操作" width="130" fixed="right"><template #default="{ row }"><div class="crm-row-actions"><el-button link type="primary" @click="openOrderEditor(row)">编辑</el-button><el-button link type="danger" @click="deleteOrder(row)">删除</el-button></div></template></el-table-column>
               <template #empty><el-empty description="暂无符合条件的线上订单" :image-size="80" /></template>
@@ -450,8 +500,8 @@ onMounted(loadCustomers)
           <el-form-item label="商品信息" prop="goods_info" class="crm-form-wide"><el-input v-model="orderForm.goods_info" type="textarea" :rows="2" /></el-form-item>
           <el-form-item label="订单金额" prop="order_amount"><el-input v-model="orderForm.order_amount" inputmode="decimal" /></el-form-item>
           <el-form-item label="实付金额" prop="paid_amount"><el-input v-model="orderForm.paid_amount" inputmode="decimal" /></el-form-item>
-          <el-form-item label="订单状态" prop="order_status"><el-select v-model="orderForm.order_status" class="crm-form-full"><el-option label="正常" value="normal" /><el-option label="异常" value="abnormal" /></el-select></el-form-item>
-          <el-form-item label="支付状态" prop="payment_status"><el-select v-model="orderForm.payment_status" class="crm-form-full"><el-option label="已支付" value="paid" /><el-option label="未支付" value="unpaid" /></el-select></el-form-item>
+          <el-form-item label="订单状态（商城原始状态）" prop="order_status"><el-input v-model="orderForm.order_status" maxlength="100" placeholder="例如：已完成、售后中" /></el-form-item>
+          <el-form-item label="支付状态（商城原始状态）" prop="payment_status"><el-input v-model="orderForm.payment_status" maxlength="100" placeholder="例如：已支付、已退款" /></el-form-item>
           <el-form-item label="下单时间" prop="ordered_at" class="crm-form-wide"><el-date-picker v-model="orderForm.ordered_at" type="datetime" value-format="YYYY-MM-DDTHH:mm:ss" class="crm-form-full" placeholder="选择北京时间" /></el-form-item>
           <el-form-item label="收货人" prop="recipient_name"><el-input v-model="orderForm.recipient_name" maxlength="100" /></el-form-item>
           <el-form-item label="手机号" prop="recipient_phone"><el-input v-model="orderForm.recipient_phone" maxlength="50" /></el-form-item>
@@ -464,7 +514,7 @@ onMounted(loadCustomers)
     </el-dialog>
 
     <el-dialog v-model="importDialogVisible" title="导入商城客户和线上订单" width="min(780px, 96vw)" append-to-body @closed="importFile = null">
-      <div class="crm-import-intro"><el-alert title="上传商城导出的 .xlsx 文件" type="info" :closable="false" show-icon><template #default>每条有效数据行代表一笔线上订单。系统按“用户名称”匹配或建立客户，按“订单编号”新增或更新订单。文件中重复订单编号以最后一条有效行为准；错误行会显示 Excel 行号和原因。</template></el-alert></div>
+      <div class="crm-import-intro"><el-alert title="上传商城导出的 .xlsx 文件" type="info" :closable="false" show-icon><template #default>每条有效数据行代表一笔线上订单。单次最多 {{ MAX_IMPORT_ROWS.toLocaleString('zh-CN') }} 条数据，文件最大 {{ MAX_IMPORT_FILE_BYTES / 1024 / 1024 }} MiB。系统按“用户名称”匹配或建立客户，按“订单编号”新增或更新订单。文件中重复订单编号以最后一条有效行为准；错误行会显示 Excel 行号和原因。</template></el-alert></div>
       <div class="crm-import-picker">
         <input ref="importInput" class="crm-hidden-file" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" @change="selectImportFile">
         <el-button :disabled="importLoading" @click="importInput?.click()">选择 .xlsx 文件</el-button>

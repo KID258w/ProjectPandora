@@ -1,10 +1,11 @@
 from decimal import Decimal
 
+from django.conf import settings
 from rest_framework import serializers
 
 from apps.accounts.api_serializers import StrictInputMixin
 
-from .models import OnlineOrder
+from .models import Customer, CustomerFollowUp, OnlineOrder
 
 
 class NullableStringField(serializers.CharField):
@@ -27,7 +28,11 @@ class NullableStringField(serializers.CharField):
 
 class CustomerSerializer(serializers.Serializer):
     id = serializers.IntegerField()
-    mall_username = serializers.CharField()
+    source = serializers.ChoiceField(choices=Customer.Source.choices)
+    mall_username = serializers.CharField(allow_null=True)
+    manual_display_name = serializers.CharField(allow_null=True)
+    contact_phone = serializers.CharField(allow_null=True)
+    profile_note = serializers.CharField(allow_null=True)
     real_name = serializers.CharField(allow_null=True)
     display_name = serializers.CharField()
     member_expires_on = serializers.DateField(allow_null=True)
@@ -64,9 +69,86 @@ class CustomerUpdateInputSerializer(StrictInputMixin, serializers.Serializer):
         return value or None
 
 
+class AppCustomerCreateInputSerializer(StrictInputMixin, serializers.Serializer):
+    manual_display_name = serializers.CharField(max_length=100, allow_blank=False, trim_whitespace=True)
+    contact_phone = NullableStringField(max_length=50)
+    profile_note = NullableStringField()
+
+
+class AppCustomerUpdateInputSerializer(StrictInputMixin, serializers.Serializer):
+    manual_display_name = serializers.CharField(
+        max_length=100, required=False, allow_blank=False, trim_whitespace=True,
+    )
+    contact_phone = NullableStringField(max_length=50)
+    profile_note = NullableStringField()
+    real_name = serializers.CharField(
+        max_length=100, required=False, allow_blank=True, allow_null=True, trim_whitespace=True,
+    )
+    member_expires_on = serializers.DateField(required=False, allow_null=True)
+    member_saved_amount = serializers.DecimalField(
+        max_digits=12, decimal_places=2, min_value=Decimal("0"), required=False, allow_null=True,
+    )
+    member_activity_count = serializers.IntegerField(
+        min_value=0, max_value=2147483647, required=False, allow_null=True,
+    )
+    member_unwon_count = serializers.IntegerField(
+        min_value=0, max_value=2147483647, required=False, allow_null=True,
+    )
+
+    def validate(self, attrs):
+        customer = self.context.get("customer")
+        if customer is None:
+            return attrs
+        if customer.source == Customer.Source.APP_MANUAL:
+            allowed = {"manual_display_name", "contact_phone", "profile_note"}
+        else:
+            allowed = {
+                "real_name", "member_expires_on", "member_saved_amount",
+                "member_activity_count", "member_unwon_count",
+            }
+        invalid = set(attrs) - allowed
+        if invalid:
+            field = sorted(invalid)[0]
+            raise serializers.ValidationError({field: "此客户来源不允许编辑该字段。"})
+        if "real_name" in attrs and attrs["real_name"] is not None:
+            attrs["real_name"] = attrs["real_name"].strip() or None
+        return attrs
+
+
+class CustomerFollowUpSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    customer_id = serializers.IntegerField()
+    title = serializers.CharField()
+    followed_up_at = serializers.DateTimeField()
+    content = serializers.CharField()
+    association_note = serializers.CharField(allow_null=True)
+    followed_by = serializers.SerializerMethodField()
+    created_at = serializers.DateTimeField()
+    updated_at = serializers.DateTimeField()
+
+    def get_followed_by(self, instance):
+        user = instance.created_by
+        return {"id": user.pk, "display_name": user.display_name}
+
+
+class CustomerFollowUpCreateInputSerializer(StrictInputMixin, serializers.Serializer):
+    title = serializers.CharField(max_length=200, allow_blank=False, trim_whitespace=True)
+    followed_up_at = serializers.DateTimeField()
+    content = serializers.CharField(allow_blank=False, trim_whitespace=True)
+    association_note = NullableStringField()
+
+
+class CustomerFollowUpUpdateInputSerializer(StrictInputMixin, serializers.Serializer):
+    title = serializers.CharField(max_length=200, required=False, allow_blank=False, trim_whitespace=True)
+    followed_up_at = serializers.DateTimeField(required=False)
+    content = serializers.CharField(required=False, allow_blank=False, trim_whitespace=True)
+    association_note = NullableStringField()
+
+
 class OrderSerializer(serializers.Serializer):
     id = serializers.IntegerField()
     customer_id = serializers.IntegerField()
+    source = serializers.ChoiceField(choices=OnlineOrder.Source.choices)
     order_number = serializers.CharField()
     recipient_name = serializers.CharField(allow_null=True)
     recipient_phone = serializers.CharField(allow_null=True)
@@ -77,8 +159,8 @@ class OrderSerializer(serializers.Serializer):
     goods_info = serializers.CharField()
     order_amount = serializers.DecimalField(max_digits=12, decimal_places=2)
     paid_amount = serializers.DecimalField(max_digits=12, decimal_places=2)
-    order_status = serializers.ChoiceField(choices=OnlineOrder.OrderStatus.choices)
-    payment_status = serializers.ChoiceField(choices=OnlineOrder.PaymentStatus.choices)
+    order_status = serializers.CharField(max_length=100, allow_blank=False, trim_whitespace=True)
+    payment_status = serializers.CharField(max_length=100, allow_blank=False, trim_whitespace=True)
     ordered_at = serializers.DateTimeField()
     created_at = serializers.DateTimeField()
     updated_at = serializers.DateTimeField()
@@ -95,11 +177,11 @@ class OrderUpdateInputSerializer(StrictInputMixin, serializers.Serializer):
     paid_amount = serializers.DecimalField(
         max_digits=12, decimal_places=2, min_value=Decimal("0"), required=False,
     )
-    order_status = serializers.ChoiceField(
-        choices=OnlineOrder.OrderStatus.choices, required=False,
+    order_status = serializers.CharField(
+        max_length=100, required=False, allow_blank=False, trim_whitespace=True,
     )
-    payment_status = serializers.ChoiceField(
-        choices=OnlineOrder.PaymentStatus.choices, required=False,
+    payment_status = serializers.CharField(
+        max_length=100, required=False, allow_blank=False, trim_whitespace=True,
     )
     ordered_at = serializers.DateTimeField(required=False)
     transaction_number = NullableStringField(max_length=128)
@@ -129,8 +211,8 @@ class AppOrderCreateInputSerializer(StrictInputMixin, serializers.Serializer):
     paid_amount = serializers.DecimalField(
         max_digits=12, decimal_places=2, min_value=Decimal("0"),
     )
-    order_status = serializers.ChoiceField(choices=OnlineOrder.OrderStatus.choices)
-    payment_status = serializers.ChoiceField(choices=OnlineOrder.PaymentStatus.choices)
+    order_status = serializers.CharField(max_length=100, allow_blank=False, trim_whitespace=True)
+    payment_status = serializers.CharField(max_length=100, allow_blank=False, trim_whitespace=True)
     ordered_at = serializers.DateTimeField()
     transaction_number = NullableStringField(max_length=128)
     recipient_name = NullableStringField(max_length=100)
@@ -141,7 +223,19 @@ class AppOrderCreateInputSerializer(StrictInputMixin, serializers.Serializer):
 
 
 class ImportRequestSerializer(StrictInputMixin, serializers.Serializer):
-    file = serializers.FileField()
+    file = serializers.FileField(
+        help_text=(
+            f".xlsx 文件，最大 {settings.CRM_IMPORT_MAX_FILE_BYTES // (1024 * 1024)} MiB；"
+            "单次最多 50,000 条数据行。"
+        ),
+    )
+
+    def validate_file(self, value):
+        limit = settings.CRM_IMPORT_MAX_FILE_BYTES
+        if value.size > limit:
+            limit_mib = limit // (1024 * 1024)
+            raise serializers.ValidationError(f"文件不能超过 {limit_mib} MiB。")
+        return value
 
 
 class ImportRowErrorSerializer(serializers.Serializer):

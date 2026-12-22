@@ -1,10 +1,11 @@
 """CRM 客户与线上商城订单数据模型。
 
-CRM 客户是甲方商城用户，独立于系统员工账号（``accounts.User``）。
-商城用户名（Excel“用户名称”）按当前的唯一、稳定商城账号 ID 处理。
+CRM 客户独立于系统员工账号，来源可以是商城 Excel 或 App 手工录入。
+商城用户名（Excel“用户名称”）只作为商城来源客户的唯一匹配键。
 """
 from zoneinfo import ZoneInfo
 
+from django.conf import settings
 from django.db import models
 from django.utils import timezone
 
@@ -17,9 +18,17 @@ def business_today():
 
 
 class Customer(models.Model):
-    """商城客户档案，以最近一次导入的商城资料为准。"""
+    """CRM 客户档案；商城导入和 App 手工建立的档案保持独立。"""
 
-    mall_username = models.CharField(max_length=150, unique=True)
+    class Source(models.TextChoices):
+        MALL_IMPORT = "mall_import", "商城导入"
+        APP_MANUAL = "app_manual", "App 手工"
+
+    source = models.CharField(max_length=16, choices=Source.choices, default=Source.MALL_IMPORT)
+    mall_username = models.CharField(max_length=150, unique=True, null=True, blank=True)
+    manual_display_name = models.CharField(max_length=100, null=True, blank=True)
+    contact_phone = models.CharField(max_length=50, null=True, blank=True)
+    profile_note = models.TextField(null=True, blank=True)
     real_name = models.CharField(max_length=100, null=True, blank=True)
     member_expires_on = models.DateField(null=True, blank=True)
     member_saved_amount = models.DecimalField(
@@ -35,12 +44,13 @@ class Customer(models.Model):
         db_table = "crm_customer"
         ordering = ["id"]
         indexes = [
+            models.Index(fields=["source"], name="crm_cust_source_idx"),
             models.Index(fields=["real_name"], name="crm_cust_realname_idx"),
             models.Index(fields=["member_expires_on"], name="crm_cust_expiry_idx"),
         ]
         constraints = [
             models.CheckConstraint(
-                condition=~models.Q(mall_username=""),
+                condition=models.Q(mall_username__isnull=True) | ~models.Q(mall_username=""),
                 name="crm_customer_username_set",
             ),
             models.CheckConstraint(
@@ -61,15 +71,20 @@ class Customer(models.Model):
         ]
 
     def save(self, *args, **kwargs):
-        self.mall_username = (self.mall_username or "").strip()
+        if self.mall_username is not None:
+            self.mall_username = self.mall_username.strip() or None
+        if self.manual_display_name is not None:
+            self.manual_display_name = self.manual_display_name.strip() or None
+        if self.contact_phone is not None:
+            self.contact_phone = self.contact_phone.strip() or None
         if self.real_name is not None:
             self.real_name = self.real_name.strip() or None
         super().save(*args, **kwargs)
 
     @property
     def display_name(self):
-        """有实名时显示实名，否则显示商城用户名。"""
-        return self.real_name or self.mall_username
+        """优先实名，其次商城用户名，最后使用 App 手工姓名／称呼。"""
+        return self.real_name or self.mall_username or self.manual_display_name or "未命名客户"
 
     @property
     def is_verified(self):
@@ -90,25 +105,58 @@ class Customer(models.Model):
         return self.display_name
 
 
-class OnlineOrder(models.Model):
-    """线上商城订单；订单编号全局唯一，导入与 App 手工录入共用此表。"""
+class CustomerFollowUp(models.Model):
+    """App 中记录的客户跟进；员工字段记录创建者，不随编辑改变。"""
 
+    customer = models.ForeignKey(Customer, on_delete=models.CASCADE, related_name="follow_ups")
+    title = models.CharField(max_length=200)
+    followed_up_at = models.DateTimeField()
+    content = models.TextField()
+    association_note = models.TextField(null=True, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="crm_customer_followups",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "crm_customer_followup"
+        ordering = ["-followed_up_at", "-id"]
+        indexes = [
+            models.Index(fields=["customer", "-followed_up_at"], name="crm_follow_cust_time_idx"),
+        ]
+
+    def __str__(self):
+        return self.title
+
+
+class OnlineOrder(models.Model):
+    """线上商城订单；保留商城原始订单状态和支付状态，订单编号全局唯一。"""
+
+    class Source(models.TextChoices):
+        MALL_IMPORT = "mall_import", "商城导入"
+        APP_MANUAL = "app_manual", "App 手工"
+
+    # Filter values are not the values stored in the detailed status fields.
     class OrderStatus(models.TextChoices):
         NORMAL = "normal", "正常"
-        ABNORMAL = "abnormal", "异常"
+        OTHER = "other", "其它状态"
 
     class PaymentStatus(models.TextChoices):
         PAID = "paid", "已支付"
         UNPAID = "unpaid", "未支付"
 
     customer = models.ForeignKey(Customer, on_delete=models.CASCADE, related_name="online_orders")
+    source = models.CharField(max_length=16, choices=Source.choices, default=Source.MALL_IMPORT)
     order_number = models.CharField(max_length=128, unique=True)
     transaction_number = models.CharField(max_length=128, null=True, blank=True)
     goods_info = models.TextField()
     order_amount = models.DecimalField(max_digits=12, decimal_places=2)
     paid_amount = models.DecimalField(max_digits=12, decimal_places=2)
-    order_status = models.CharField(max_length=16, choices=OrderStatus.choices)
-    payment_status = models.CharField(max_length=16, choices=PaymentStatus.choices)
+    order_status = models.CharField(max_length=100)
+    payment_status = models.CharField(max_length=100)
     ordered_at = models.DateTimeField()
     recipient_name = models.CharField(max_length=100, null=True, blank=True)
     recipient_phone = models.CharField(max_length=50, null=True, blank=True)
@@ -122,6 +170,7 @@ class OnlineOrder(models.Model):
         db_table = "crm_online_order"
         ordering = ["-ordered_at", "-id"]
         indexes = [
+            models.Index(fields=["source", "customer", "-ordered_at"], name="crm_order_src_cust_time_idx"),
             models.Index(fields=["customer", "-ordered_at"], name="crm_order_cust_time_idx"),
             models.Index(fields=["ordered_at"], name="crm_order_ordered_idx"),
             models.Index(fields=["order_status"], name="crm_order_status_idx"),
@@ -144,3 +193,6 @@ class OnlineOrder(models.Model):
 
     def __str__(self):
         return self.order_number
+    class Source(models.TextChoices):
+        MALL_IMPORT = "mall_import", "商城导入"
+        APP_MANUAL = "app_manual", "App 手工"

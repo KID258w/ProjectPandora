@@ -662,71 +662,77 @@ Issue #29 的后端实现直接查询现有 `tasks_task`、`tasks_taskchangehist
 
 先冻结 `User` 与组织归属模型，再建立任务、审批、进展、提交、变更历史和通知记录；日志模块完成后，首页面板复用任务、日志和公司事项的权威数据。需求 09 的每日事项使用独立用户归属表，不复用旧个人重点关系，也不写审计；旧个人重点数据及接口在兼容期保留，清理前另行评估。需求 10 的员工合同档案依赖员工账号和私有 COS 附件能力，只面向 Web 管理端；AI、附件和完整历史月视图可按各自需求确认结果后再补。
 
-## CRM 客户、订单与线下业务（OpenSpec `customer-order-crm`）
+## CRM 客户、订单、线下业务与跟进记录（OpenSpec `crm-manual-customers-followups`）
 
-CRM 客户是甲方商城用户，不是 Pandora 的 `accounts_user` 员工账号。**后端 PR 1** 已实现 `crm_customer` 与 `crm_online_order` 两张表（Django 应用 `apps.crm`，迁移 `crm.0001_initial`；审计模块枚举迁移 `accounts.0015`），并新增 `AdminAuditLog.Module.CRM`（`crm`）和 `AppOperationAuditLog.Module.CRM`（`crm`）枚举值；线下业务三张表按下文设计由后端 PR 2 实现。
+CRM 客户是 CRM 内部客户档案，不是 Pandora 的 `accounts_user` 员工账号。`apps.crm` 现已区分商城 Excel 与 App 手工客户/订单来源，并保存客户跟进记录；下述结构对应当前实现。
 
 ### 实体关系
 
 ```text
 crm_customer 1 ─── * crm_online_order
 crm_customer * ─── * crm_offline_business
-                         │
-                         ├── 1 crm_offline_business_customer（逐客户数量、金额、备注）
-                         ├── 1 accounts_user（主要负责人）
-                         └── * accounts_user（参与员工，经参与关系表）
+crm_offline_business 1 ─── * crm_offline_business_customer（逐客户数量、金额、备注）
+crm_offline_business 1 ─── 1 accounts_user（主要负责人）
+crm_offline_business * ─── * accounts_user（参与员工，经参与关系表）
+crm_customer 1 ─── * crm_customer_followup * ─── 1 accounts_user（创建人）
 ```
 
-### `crm_customer`（已实现）
+### `crm_customer`（基线表；本轮需扩展）
 
 | 字段 | 类型 / 约束 | 说明 |
 |---|---|---|
 | `id` | `BIGINT` 主键 | CRM 客户主键；不关联员工账号 ID |
-| `mall_username` | `VARCHAR(150)`，非空、唯一 | Excel 的“用户名称”；当前按唯一且稳定商城账号 ID 使用；首轮导入前核验样本 |
+| `source` | 枚举，新增 | 客户来源：`mall_import` 或 `app_manual`；Web 客户查询只返回 `mall_import` |
+| `mall_username` | `VARCHAR(150)`，可空、唯一 | Excel 的“用户名称”；商城客户的唯一匹配键；App 手工客户可为空 |
+| `manual_display_name` | `VARCHAR(100)`，按来源约束 | App 手工档案必填的姓名／称呼；商城导入档案为空；响应显示名称在实名和商城用户名都不存在时使用此字段 |
+| `contact_phone` | `VARCHAR(50)`，可空 | App 手工档案的联系电话；不设唯一约束 |
+| `profile_note` | 文本，可空 | App 手工档案备注 |
 | `real_name` | `VARCHAR(100)`，可空 | Excel “会员备注”；用于实名和客户显示名 |
 | `member_expires_on` | `DATE`，可空 | Excel 会员到期日；当日仍有效 |
 | `member_saved_amount` | `DECIMAL(12,2)`，可空，非负 | 会员权益已省金额 |
 | `member_activity_count` | `INT`，可空，非负 | 活动参与次数 |
 | `member_unwon_count` | `INT`，可空，非负 | 未中奖次数 |
-| `profile_imported_at` | 可空时间 | 最近一次同步商城资料的时间 |
+| `profile_imported_at` | 可空时间 | 最近一次同步商城资料的时间；App 手工档案为空 |
 | `created_at`, `updated_at` | 时间 | 创建及最近更新 |
 
-不单独持久化普通用户/会员及有效/过期状态。首期会员身份由会员资料是否存在和有效期推导：没有会员到期日为非会员；有到期日且不早于业务时区当天（`Asia/Shanghai`，实现为 `django.utils.timezone.localdate(ZoneInfo("Asia/Shanghai"))`）为有效会员；早于当天为已过期会员。真实导出数据若显示资格来源不同，应先核验映射后调整。已实现约束：`mall_username` 非空 CheckConstraint、`member_saved_amount`/`member_activity_count`/`member_unwon_count` 可空且非负 CheckConstraint，`real_name` 与 `member_expires_on` 普通索引。导入时 `real_name`、`member_expires_on` 等资料列以最新携带会员资料的有效行为快照更新（列存在且为空时写 `NULL`），未携带任何会员资料的行不覆盖既有资料；`profile_imported_at` 记录最近一次导入同步时间。
+不单独持久化普通用户/会员及有效/过期状态。商城会员状态仍由会员资料和有效期推导，但不作为 App 线下业务客户关联条件。`source` 用于区分档案来源和 Web 可见范围；`mall_username` 对商城导入档案必须非空且唯一，对 App 手工档案允许为空。App 手工档案要求 `manual_display_name` 非空，`contact_phone`、`profile_note` 可空。显示名称优先级为商城实名、商城用户名、手工姓名／称呼。Excel 只按商城用户名匹配 `mall_import` 档案；同一自然人后续出现在另一来源时保留独立客户记录，不跨来源匹配、关联或合并。会员资料导入仍逐字段应用非空值，空白列保留原值，数字 `0` 为有效值。
 
 ### `crm_online_order`（已实现）
 
 | 字段 | 类型 / 约束 | 说明 |
 |---|---|---|
 | `id` | `BIGINT` 主键 | 内部序号；App 手工录入不接受序号 |
-| `customer_id` | CRM 客户外键，`CASCADE` | 所属商城客户；客户删除时删除其线上订单 |
+| `customer_id` | CRM 客户外键，`CASCADE` | 所属 CRM 客户；客户删除时删除其线上订单 |
+| `source` | 枚举，新增 | 订单来源：`mall_import` 或 `app_manual`；Web 只查询商城 Excel 导入订单 |
 | `order_number` | `VARCHAR(128)`，非空、全局唯一 | 商城订单编号及导入去重键 |
 | `transaction_number` | 可空字符串 | 交易单号 |
 | `goods_info` | 文本，非空 | 商品信息 |
 | `order_amount`, `paid_amount` | `DECIMAL(12,2)`，非空，非负 | 订单金额与实付金额 |
-| `order_status` | 枚举 `normal` / `abnormal` | 从商城原始状态映射；导入映射需用真实导出数据核验 |
-| `payment_status` | 枚举 `paid` / `unpaid` | 从商城原始状态映射；导入映射需用真实导出数据核验 |
+| `order_status` | `VARCHAR(100)`，非空 | 保存商城订单状态原文并直接展示；`正常/其它状态`仅作为筛选分组 |
+| `payment_status` | `VARCHAR(100)`，非空 | 保存商城支付状态原文并直接展示；`已支付/未支付`仅作为筛选分组 |
 | `ordered_at` | 带时区时间，非空 | 下单时间 |
 | `recipient_name`, `recipient_phone`, `shipping_address` | 可空字符串/文本 | 收货人、收件手机号和收货地址；手机号可用于客户搜索 |
 | `courier_company`, `tracking_number` | 可空字符串 | 快递公司及快递单号 |
 | `created_at`, `updated_at` | 时间 | 创建及最近更新 |
 
-从 Excel 导入和 App 手工录入共享同一订单表和全局订单编号唯一约束。导入更新冲突订单，不新增重复行；App 手工提交重复编号返回 `409`。订单按客户外键级联删除。收件手机号是订单字段，不作为客户唯一键。已实现约束：`order_number` 非空 CheckConstraint、`order_amount`/`paid_amount` 非负 CheckConstraint；索引包括 `(customer, -ordered_at)`、`ordered_at`、`order_status`、`payment_status`。同一导入文件内重复订单编号以最后一条有效行为准，较早有效行计入 `skipped_rows`，无效行不覆盖有效行。
+从 Excel 导入和 App 手工录入共享订单表并记录来源。订单按客户外键级联删除。订单编号全局唯一；若 Excel 行与已有 App 手工订单撞号，该导入行作为行级冲突返回并跳过，已有订单及客户归属不变。同一 Excel 文件内重复规则和状态原文存储规则继续适用。历史 App 手工订单由迁移根据 CRM 订单创建审计记录回填来源；未匹配到 App 创建审计记录的存量订单沿用 `mall_import` 默认值。
 
-### `crm_offline_business`（后端 PR 2）
+### `crm_offline_business`（已实现）
 
 | 字段 | 类型 / 约束 | 说明 |
 |---|---|---|
 | `id` | `BIGINT` 主键 | 线下业务/活动记录 |
 | `business_type` | 枚举 | `performance_ticket`、`private_banquet`、`enterprise_visit`、`salon`、`other` |
+| `entry_source` | 枚举，非空，默认 `business_list` | `business_list` 或 `customer_profile`；由创建 API 路径决定，创建后只读。旧记录默认视为 `business_list` |
 | `name` | `VARCHAR(200)`，非空 | 业务/活动名称 |
 | `occurred_at` | 带时区时间，非空 | 活动发生时间 |
 | `primary_responsible_id` | `accounts_user` 外键，`PROTECT` | 一名主要负责人；必须为有效业务员工 |
 | `description` | 文本，可空 | 共用业务说明 |
 | `created_at`, `updated_at` | 时间 | 创建及最近更新 |
 
-不保存活动“收款状态”，不按业务类型新增专属字段。负责人和参与者仅关联线下业务，不关联商城订单或客户主档。
+不保存活动“收款状态”，不按业务类型新增专属字段。`customer_profile` 来源业务始终固定关联创建时的客户；`business_list` 来源业务可在编辑时增删关联客户。负责人和参与者仅关联线下业务，不关联商城订单或客户主档。
 
-### `crm_offline_business_customer`（后端 PR 2）
+### `crm_offline_business_customer`（已实现）
 
 | 字段 | 类型 / 约束 | 说明 |
 |---|---|---|
@@ -738,26 +744,47 @@ crm_customer * ─── * crm_offline_business
 | `note` | 文本，可空 | 该客户独有备注 |
 | `created_at`, `updated_at` | 时间 | 创建及最近更新 |
 
-数据库增加 `UNIQUE(business_id, customer_id)`。一个业务记录共享负责人、参与员工和活动信息；每位客户保存各自数量/人数、金额和备注。创建关联时服务端还需校验客户有实名且会员有效，不能仅依赖前端候选列表。
+数据库增加 `UNIQUE(business_id, customer_id)`。一个业务记录共享负责人、参与员工和活动信息；每位客户保存各自数量/人数、金额和备注。创建关联时不校验客户的商城来源、实名或会员状态。
 
-### `crm_offline_business_participant`（后端 PR 2）
+### `crm_offline_business_participant`（已实现）
 
 通过员工参与关系表保存多位参与员工，字段为 `id`、`business_id`、`user_id`、`created_at`，并增加 `UNIQUE(business_id, user_id)`。员工引用现有 `accounts_user`（`PROTECT`）；仅允许新增启用的业务账号。删除业务时级联删除参与关系；员工停用不删除其历史参与关系。
 
+### `crm_customer_followup`（本轮新增）
+
+| 字段 | 类型 / 约束 | 说明 |
+|---|---|---|
+| `id` | `BIGINT` 主键 | 跟进记录 ID |
+| `customer_id` | CRM 客户外键，`CASCADE` | 所属客户；删除客户时删除其跟进记录 |
+| `title` | `VARCHAR(200)`，非空 | 跟进标题 |
+| `followed_up_at` | 带时区时间，非空 | 跟进发生时间 |
+| `content` | 文本，非空 | 跟进正文 |
+| `association_note` | 文本，可空 | 活动或背景说明；纯文本，不关联线下业务外键 |
+| `created_by_id` | `accounts_user` 外键，`PROTECT` | 跟进员工；服务端从当前认证账号写入，不接受客户端指定 |
+| `created_at` | 时间 | 系统记录创建时间 |
+| `updated_at` | 时间 | 最近编辑时间；编辑记录时更新，不改变 `created_by_id` |
+
+创始人可编辑标题、跟进时间、正文和关联说明，创建员工不可更改；创始人可永久删除单条跟进记录。App 删除前要求二次确认。列表按跟进时间倒序并以 ID 稳定排序；`customer_id`、`followed_up_at` 建立查询索引。
+
 ### 索引与删除行为
 
-- `crm_customer.mall_username`：唯一索引；`real_name` 使用适合客户搜索的普通索引；会员有效期字段建立筛选索引。
+- `crm_customer.source`：用于按来源隔离 Web 数据；`mall_username` 可空唯一；`real_name` 使用适合客户搜索的普通索引；会员有效期字段建立筛选索引。
 - `crm_online_order.order_number`：唯一索引；`customer_id`、`ordered_at`、`order_status`、`payment_status` 建立列表查询索引。商品描述、交易单号和收件手机号按实际 MySQL 版本选用前缀索引或受控查询；不假设全文索引配置。
+- `crm_online_order.source`：用于 Web 仅返回商城导入订单；结合 `customer_id` 和来源索引优化客户详情查询。
 - `crm_offline_business.occurred_at`、`business_type`、`primary_responsible_id` 建立列表筛选索引。
 - `crm_offline_business_customer` 分别索引 `customer_id`、`business_id`，并保持业务/客户组合唯一。
-- 删除客户使用 Django ORM 事务物理删除客户、线上订单和逐客户线下业务关系。线下业务模块监听客户删除，在同一事务内锁定相关业务并清理已无客户关联的业务。仍有其他客户关系的共享业务保留。管理端删除服务应先锁定客户，再执行 ORM 删除，以便串行处理该客户的新增业务关联。
+- `crm_customer_followup` 为 `customer_id`、`followed_up_at` 建立组合查询索引。
+- 删除客户对 `mall_import` 和 `app_manual` 档案采用相同的事务物理删除规则：删除客户、全部来源的线上订单、跟进记录和逐客户线下业务关系。线下业务模块在同一事务内锁定相关业务并清理已无客户关联的业务；仍有其他客户关系的共享业务保留。Web 管理端和 App 危险区都必须在执行前明确提示级联影响。
 - 删除整条线下业务使用事务删除业务、全部客户明细及参与关系。删除确认展示受影响客户数。
 - 不新增 CRM 导入批次表；行错误在导入响应中即时返回。后续若需要导入历史审计或重新下载结果，再另行扩展。
 
 ### 事务、导入和权限边界
 
-- 每个有效 Excel 行以事务更新客户商城资料及对应订单；无效行不写入并在响应中按 Excel 行号报告。无法解析的工作簿不得部分写入。
-- 客户资料以最新导入快照为准；导入不删除新文件中未出现的历史订单。商城用户名变更不自动合并客户。
-- 新线下业务及所有客户明细应在同一事务中创建，且在提交前重新核验所有客户的实名和会员有效期。
+- 只读流式解析 `.xlsx` 工作簿并在写入前完成结构检查；单次最多 50,000 条非空数据行，超限时整份文件拒绝。文件默认上限 100 MiB，由 `CRM_IMPORT_MAX_FILE_BYTES` 覆盖；后端改动该上限时需同步 Web 客户端和生产入口反向代理限制。
+- 每个有效 Excel 行以事务更新客户商城资料及对应订单；无效行不写入并在响应中按 Excel 行号报告。无法解析或超出容量的工作簿不得部分写入。
+- 客户资料逐字段以导入的非空值更新；空白列保留已有值，`0` 按有效值处理。导入不删除新文件中未出现的历史订单。商城用户名变更不自动合并客户。
+- 新线下业务及所有客户明细应在同一事务中创建；客户来源、实名和会员有效期不作为关联门槛。
+- 新增客户档案时标记 `source=app_manual`；商城 Excel 首次导入建立的档案标记 `source=mall_import`。App 手工订单标记 `source=app_manual`，Web 只查询 `mall_import` 客户及订单。
+- 新建跟进记录时，客户 ID、跟进员工 ID 和记录正文在同一事务校验/保存；跟进员工从认证上下文取得。`association_note` 不解析为线下业务 ID。
 - Web 接口使用当前管理员账号和授权规则；App 查询面向所有认证业务账号，App 写入要求创始人角色。CRM 客户 ID 与员工 `User.id` 使用不同实体及外键，避免把客户误当作系统账号。
 - CRM 不引入新的审计留存策略。Web 管理操作与 App 操作按现有适用审计机制处理。线下业务写入和审计同事务提交，App 审计记录操作、业务 ID 和字段名。客户手机号、地址、完整导入行及客户明细内容不写入线下业务操作审计。

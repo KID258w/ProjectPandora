@@ -1,9 +1,8 @@
 from django.apps import apps
 from django.db import transaction
-from django.db.models import Count, Exists, OuterRef, Prefetch, Q
-from django.db.models.functions import Lower, Trim
+from django.db.models import Count, Exists, OuterRef, Prefetch, Q, Value
+from django.db.models.functions import Coalesce, Lower, NullIf
 from django.shortcuts import get_object_or_404
-from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from apps.accounts.app_audit import record_app_operation
@@ -16,14 +15,26 @@ def customer_model():
     return apps.get_model("crm", "Customer")
 
 
-def eligible_customers(keyword):
-    customers = customer_model().objects.annotate(real_name_trimmed=Trim("real_name")).filter(
-        member_expires_on__gte=timezone.localdate(),
-        real_name__isnull=False,
-    ).exclude(real_name_trimmed="")
+def customer_candidates(keyword):
+    customers = customer_model().objects.all()
     if keyword:
-        customers = customers.filter(Q(real_name__icontains=keyword) | Q(mall_username__icontains=keyword))
-    return customers.order_by(Lower("real_name_trimmed"), "pk")
+        customers = customers.filter(
+            Q(real_name__icontains=keyword)
+            | Q(mall_username__icontains=keyword)
+            | Q(manual_display_name__icontains=keyword)
+            | Q(contact_phone__icontains=keyword)
+            | Q(online_orders__recipient_phone__icontains=keyword)
+        ).distinct()
+    return customers.annotate(
+        display_sort=Lower(
+            Coalesce(
+                NullIf("real_name", Value("")),
+                NullIf("mall_username", Value("")),
+                "manual_display_name",
+                Value(""),
+            )
+        )
+    ).order_by("display_sort", "pk")
 
 
 def offline_businesses(customer_id=None):
@@ -52,16 +63,11 @@ def _locked_customers(details):
 
 
 def _validate_new_customers(customer_ids, customers):
-    today = timezone.localdate()
     errors = {}
     for customer_id in sorted(customer_ids):
         customer = customers.get(customer_id)
         if customer is None:
             errors[customer_id] = "客户不存在。"
-        elif not (customer.real_name or "").strip():
-            errors[customer_id] = "客户尚未实名。"
-        elif customer.member_expires_on is None or customer.member_expires_on < today:
-            errors[customer_id] = "客户会员当前无效。"
     if errors:
         raise ValidationError({"customer_details": errors})
 
@@ -130,6 +136,14 @@ def save_offline_business(*, actor, values, business_id=None, profile_customer_i
     if details is not None and business.pk:
         existing = {link.customer_id: link for link in business.customer_details.all()}
     if details is not None:
+        if (
+            business_id is not None
+            and business.entry_source == OfflineBusiness.EntrySource.CUSTOMER_PROFILE
+            and {detail["customer_id"] for detail in details} != set(existing)
+        ):
+            raise ValidationError({
+                "customer_details": "从客户档案录入的业务只能保留原关联客户，不能添加或移除客户。"
+            })
         _validate_new_customers({detail["customer_id"] for detail in details} - existing.keys(), customers)
 
     previous_participants = set()
@@ -140,6 +154,11 @@ def save_offline_business(*, actor, values, business_id=None, profile_customer_i
     for field, value in values.items():
         setattr(business, field, value)
     if business_id is None:
+        business.entry_source = (
+            OfflineBusiness.EntrySource.CUSTOMER_PROFILE
+            if profile_customer_id is not None
+            else OfflineBusiness.EntrySource.BUSINESS_LIST
+        )
         business.save()
     else:
         business.save(update_fields=[*values, "updated_at"])
@@ -168,6 +187,8 @@ def change_customer_detail(*, actor, business_id, customer_id, values=None):
     business = get_object_or_404(OfflineBusiness.objects.select_for_update(), pk=business_id)
     link = get_object_or_404(business.customer_details, customer_id=customer_id)
     if values is None:
+        if business.entry_source == OfflineBusiness.EntrySource.CUSTOMER_PROFILE:
+            raise ValidationError({"customer_id": "从客户档案录入的业务不能移除关联客户。"})
         link.delete()
         delete_orphaned_businesses([business.pk])
         _audit(actor, "remove_customer", business_id, ["customer_details"])

@@ -4,7 +4,8 @@ from . import views
 
 
 urlpatterns = [
-    path("eligible-customers/", views.EligibleCustomerListView.as_view(), name="crm-eligible-customers"),
+    path("customer-candidates/", views.CustomerCandidateListView.as_view(), name="crm-customer-candidates"),
+    path("eligible-customers/", views.CustomerCandidateListView.as_view(), name="crm-customer-candidates-legacy"),
     path("offline-businesses/", views.OfflineBusinessListView.as_view(), name="crm-offline-businesses"),
     path(
         "customers/<int:customer_id>/offline-businesses/",

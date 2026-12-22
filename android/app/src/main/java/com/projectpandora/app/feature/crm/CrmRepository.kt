@@ -1,6 +1,7 @@
 package com.projectpandora.app.feature.crm
 
 import com.google.gson.JsonArray
+import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.projectpandora.app.core.network.BusinessApi
 import com.projectpandora.app.core.network.all
@@ -16,17 +17,19 @@ import retrofit2.HttpException
 import retrofit2.Response
 import retrofit2.http.DELETE
 import retrofit2.http.Url
+import kotlinx.coroutines.CancellationException
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
 
 internal data class Customer(
-    val id: Long, val username: String, val realName: String, val expires: String,
+    val id: Long, val source: String, val username: String, val manualName: String,
+    val phone: String, val note: String, val realName: String, val expires: String,
     val membership: String, val saved: String, val activityCount: String, val unwon: String,
 ) {
-    val displayName get() = realName.ifBlank { username }
-    val eligible get() = realName.isNotBlank() && membership == "active"
-    val membershipLabel get() = when (membership) {
+    val isManual get() = source == "app_manual"
+    val displayName get() = realName.ifBlank { username.ifBlank { manualName } }
+    val membershipLabel get() = if (isManual) "App 手工客户" else when (membership) {
         "active" -> "有效会员"
         "expired" -> "会员已过期"
         "none" -> "非会员"
@@ -109,13 +112,17 @@ internal data class OfflineDraft(
     }
 }
 
-internal val orderStates = linkedMapOf("normal" to "正常", "abnormal" to "异常")
+internal val orderStates = linkedMapOf("normal" to "正常", "other" to "其它状态")
 internal val paymentStates = linkedMapOf("paid" to "已支付", "unpaid" to "未支付")
-internal fun orderRequest(fields: Map<String, String>, status: String, payment: String): JsonObject = json {
+internal fun orderRequest(
+    fields: Map<String, String>, status: String, payment: String,
+    includeEmptyOptionalFields: Boolean = false,
+): JsonObject = json {
     fun value(key: String) = fields[key].orEmpty().trim()
     require(value("order_number").length in 1..128) { "请输入订单编号（不超过 128 字）" }
     require(value("goods_info").isNotBlank()) { "请输入商品信息" }
-    require(status in orderStates && payment in paymentStates) { "请选择订单和支付状态" }
+    require(status.trim().length in 1..100) { "请输入订单状态（不超过 100 字）" }
+    require(payment.trim().length in 1..100) { "请输入支付状态（不超过 100 字）" }
     addProperty("order_number", value("order_number"))
     addProperty("goods_info", value("goods_info"))
     addProperty("order_amount", crmAmount(value("order_amount"), "订单金额"))
@@ -124,7 +131,7 @@ internal fun orderRequest(fields: Map<String, String>, status: String, payment: 
     addProperty("payment_status", payment)
     addProperty("ordered_at", crmTime(value("ordered_at")))
     for (key in listOf("recipient_name", "recipient_phone", "shipping_address", "transaction_number", "courier_company", "tracking_number")) {
-        if (value(key).isNotEmpty()) addProperty(key, value(key))
+        if (value(key).isNotEmpty() || includeEmptyOptionalFields) addProperty(key, value(key))
     }
 }
 
@@ -137,7 +144,8 @@ internal fun Throwable.crmMessage(): String = when ((this as? HttpException)?.co
 
 internal fun decodeCustomer(row: JsonObject) = Customer(
     row.long("id").takeIf { it > 0 } ?: error("服务器未提供客户 ID"),
-    row.string("mall_username"), row.string("real_name"), row.string("member_expires_on"),
+    row.string("source"), row.string("mall_username"), row.string("manual_display_name"),
+    row.string("contact_phone"), row.string("profile_note"), row.string("real_name"), row.string("member_expires_on"),
     row.string("membership_status"), row.string("member_saved_amount"),
     row.string("member_activity_count"), row.string("member_unwon_count"),
 )
@@ -147,7 +155,11 @@ internal fun JsonObject.offlineLinks() = array("customer_details").map { row ->
     val id = row.long("customer_id", customer?.long("id") ?: 0).takeIf { it > 0 }
         ?: error("服务器未提供业务关联客户 ID")
     OfflineLink(id, customer?.string("real_name").orEmpty().ifBlank {
-        customer?.string("mall_username").orEmpty().ifBlank { row.string("customer_name", "客户 #$id") }
+        customer?.string("mall_username").orEmpty().ifBlank {
+            customer?.string("manual_display_name").orEmpty().ifBlank {
+                customer?.string("display_name").orEmpty().ifBlank { row.string("customer_name", "客户 #$id") }
+            }
+        }
     }, row.string("quantity"), row.string("amount"), row.string("note"))
 }
 
@@ -173,23 +185,189 @@ internal class CrmRepository(
         check(data.get("results")?.isJsonArray == true) { "CRM 列表响应缺少 results" }
         return Page(data.array("results"), data.string("next").isNotBlank())
     }
-    suspend fun customers(n: Int, filters: Map<String, String>, eligible: Boolean = false): Page<Customer> {
-        val p = page(if (eligible) "eligible-customers/" else "customers/", n, filters)
-        val decoded = p.items.map(::decodeCustomer)
-        return Page(if (eligible) decoded.filter(Customer::eligible) else decoded, p.hasNext)
+    private fun valueString(value: JsonElement?): String? = when {
+        value == null || value.isJsonNull -> null
+        value.isJsonPrimitive -> runCatching { value.asString }.getOrNull()
+        else -> value.toString()
     }
-    suspend fun getCustomer(id: Long) = decodeCustomer(api.get(root + customer(id)).data())
+    private fun valuesMatch(key: String, actual: JsonElement?, expected: JsonElement?): Boolean {
+        val left = valueString(actual)
+        val right = valueString(expected)
+        if (left.isNullOrBlank() || right.isNullOrBlank()) return left.isNullOrBlank() && right.isNullOrBlank()
+        if (key in setOf("ordered_at", "occurred_at", "followed_up_at")) {
+            return crmTimeLabel(left) == crmTimeLabel(right)
+        }
+        val leftNumber = left.toBigDecimalOrNull()
+        val rightNumber = right.toBigDecimalOrNull()
+        return if (leftNumber != null && rightNumber != null) leftNumber.compareTo(rightNumber) == 0 else left == right
+    }
+    private fun fieldsMatch(actual: JsonObject, expected: JsonObject, skip: Set<String> = emptySet()): Boolean =
+        expected.entrySet().all { (key, value) -> key in skip || valuesMatch(key, actual.get(key), value) }
+
+    private fun longSet(value: JsonElement?): Set<Long>? = value?.takeIf { it.isJsonArray }?.asJsonArray
+        ?.mapNotNull { it.runCatching { asLong }.getOrNull() }?.toSet()
+
+    private fun businessMatches(actual: JsonObject, expected: JsonObject): Boolean {
+        if (!fieldsMatch(actual, expected, setOf("participant_ids", "customer_details"))) return false
+        if (expected.has("participant_ids") && longSet(actual.get("participant_ids")) != longSet(expected.get("participant_ids"))) return false
+        if (!expected.has("customer_details")) return true
+        val actualDetails = actual.array("customer_details")
+        val expectedDetails = expected.array("customer_details")
+        val actualById = actualDetails.associateBy { it.long("customer_id", it.obj("customer")?.long("id") ?: 0) }
+        val expectedById = expectedDetails.associateBy { it.long("customer_id") }
+        return actualById.keys == expectedById.keys && expectedById.all { (id, detail) ->
+            actualById[id]?.let { fieldsMatch(it, detail) } == true
+        }
+    }
+
+    private suspend fun <T> requestOrConfirm(request: suspend () -> T, confirm: suspend () -> T?): T {
+        try {
+            return request()
+        } catch (requestError: Exception) {
+            if (requestError is CancellationException) throw requestError
+            val confirmed = try {
+                confirm()
+            } catch (confirmError: Exception) {
+                if (confirmError is CancellationException) throw confirmError
+                null
+            }
+            if (confirmed != null) return confirmed
+            throw requestError
+        }
+    }
+
+    suspend fun customers(n: Int, filters: Map<String, String>, candidates: Boolean = false): Page<Customer> {
+        val p = page(if (candidates) "customer-candidates/" else "customers/", n, filters)
+        val decoded = p.items.map(::decodeCustomer)
+        return Page(decoded, p.hasNext)
+    }
+    private suspend fun customerRow(id: Long) = api.get(root + customer(id)).data()
+    suspend fun getCustomer(id: Long) = decodeCustomer(customerRow(id))
+    suspend fun createCustomer(body: JsonObject): Customer = decodeCustomer(api.post(root + "customers/", body).data())
+    suspend fun saveCustomer(id: Long, body: JsonObject): Customer = requestOrConfirm(
+        request = { decodeCustomer(api.patch(root + customer(id), body).data()) },
+        confirm = { customerRow(id).takeIf { fieldsMatch(it, body) }?.let(::decodeCustomer) },
+    )
+    suspend fun deleteCustomer(id: Long) {
+        deleteAndConfirmRemoved(root + customer(id)) {
+            try {
+                getCustomer(id)
+                false
+            } catch (e: HttpException) {
+                e.code() == 404
+            }
+        }
+    }
     suspend fun orders(id: Long, n: Int, filters: Map<String, String>) = page(customer(id) + "orders/", n, filters)
+    suspend fun followups(id: Long, n: Int) = page(customer(id) + "follow-ups/", n)
+    suspend fun createFollowup(id: Long, body: JsonObject) { api.post(root + customer(id) + "follow-ups/", body) }
+    suspend fun saveFollowup(id: Long, followupId: Long, body: JsonObject) {
+        requestOrConfirm(
+            request = { api.patch(root + customer(id) + "follow-ups/$followupId/", body) },
+            confirm = { findFollowup(id, followupId)?.takeIf { fieldsMatch(it, body) } },
+        )
+    }
+    suspend fun deleteFollowup(id: Long, followupId: Long) {
+        deleteAndConfirmRemoved(root + customer(id) + "follow-ups/$followupId/") {
+            try {
+                findFollowup(id, followupId) == null
+            } catch (e: HttpException) {
+                e.code() == 404
+            }
+        }
+    }
+    suspend fun getOrder(id: Long) = api.get(root + "orders/$id/").data()
     suspend fun businesses(n: Int, customerId: Long? = null) =
         page((customerId?.let(::customer) ?: "") + "offline-businesses/", n)
     suspend fun getBusiness(id: Long) = api.get(root + business(id)).data()
     suspend fun people() = api.all("api/v1/app/organization/assignable-users/")
+    suspend fun organizationTree() = api.get("api/v1/app/organization/tree/").data()
     suspend fun createOrder(id: Long, body: JsonObject) { api.post(root + customer(id) + "orders/", body) }
-    suspend fun saveBusiness(id: Long?, body: JsonObject) {
-        if (id == null) api.post(root + "offline-businesses/", body)
-        else api.patch(root + business(id), body)
+    suspend fun saveOrder(id: Long, body: JsonObject) {
+        requestOrConfirm(
+            request = { api.patch(root + "orders/$id/", body) },
+            confirm = { getOrder(id).takeIf { fieldsMatch(it, body) } },
+        )
     }
-    suspend fun deleteBusiness(id: Long) { deleteRequest(root + business(id)) }
-    suspend fun saveLink(id: Long, link: OfflineLink) { api.patch(root + business(id) + "customers/${link.customerId}/", link.fields()) }
-    suspend fun deleteLink(id: Long, customerId: Long) { deleteRequest(root + business(id) + "customers/$customerId/") }
+    suspend fun deleteOrder(id: Long) {
+        deleteAndConfirmRemoved(root + "orders/$id/") {
+            try {
+                getOrder(id)
+                false
+            } catch (e: HttpException) {
+                e.code() == 404
+            }
+        }
+    }
+    suspend fun saveBusiness(id: Long?, body: JsonObject, profileCustomerId: Long? = null) {
+        if (id == null && profileCustomerId != null) api.post(root + customer(profileCustomerId) + "offline-businesses/", body)
+        else if (id == null) api.post(root + "offline-businesses/", body)
+        else requestOrConfirm(
+            request = { api.patch(root + business(id), body) },
+            confirm = { getBusiness(id).takeIf { businessMatches(it, body) } },
+        )
+    }
+    suspend fun deleteBusiness(id: Long) {
+        deleteAndConfirmRemoved(root + business(id)) {
+            try {
+                getBusiness(id)
+                false
+            } catch (e: HttpException) {
+                e.code() == 404
+            }
+        }
+    }
+    suspend fun saveLink(id: Long, link: OfflineLink) {
+        val fields = link.fields()
+        val expectedAmount = fields.get("amount")?.asString?.toBigDecimalOrNull()
+        requestOrConfirm(
+            request = { api.patch(root + business(id) + "customers/${link.customerId}/", fields); Unit },
+            confirm = {
+                getBusiness(id).offlineLinks().firstOrNull { it.customerId == link.customerId }
+                    ?.takeIf {
+                        it.quantity.toIntOrNull() == link.quantity.trim().toIntOrNull()
+                            && expectedAmount != null && it.amount.toBigDecimalOrNull()?.compareTo(expectedAmount) == 0
+                            && it.note.trim() == link.note.trim()
+                    }
+                    ?.let { Unit }
+            },
+        )
+    }
+    suspend fun deleteLink(id: Long, customerId: Long) {
+        deleteAndConfirmRemoved(root + business(id) + "customers/$customerId/") {
+            try {
+                getBusiness(id).offlineLinks().none { it.customerId == customerId }
+            } catch (e: HttpException) {
+                e.code() == 404
+            }
+        }
+    }
+
+    private suspend fun deleteAndConfirmRemoved(path: String, isRemoved: suspend () -> Boolean) {
+        try {
+            deleteRequest(path)
+        } catch (deleteError: Exception) {
+            if (deleteError is CancellationException) throw deleteError
+            val removed = try {
+                isRemoved()
+            } catch (checkError: Exception) {
+                if (checkError is CancellationException) throw checkError
+                false
+            }
+            if (!removed) throw deleteError
+        }
+    }
+
+    private suspend fun findFollowup(customerId: Long, followupId: Long): JsonObject? {
+        var pageNumber = 1
+        while (pageNumber <= 100) {
+            val data = api.get(root + customer(customerId) + "follow-ups/", mapOf(
+                "page" to pageNumber.toString(), "page_size" to "100",
+            )).data()
+            data.array("results").firstOrNull { it.long("id") == followupId }?.let { return it }
+            if (data.string("next").isBlank()) return null
+            pageNumber++
+        }
+        return null
+    }
 }
