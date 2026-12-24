@@ -3598,9 +3598,9 @@ AI 聊天附件使用第 3.6 节所列 AI 专用上传路由和独立归属记�
 
 本设计稿包含已实现接口和仍在讨论中的接口；已实现的业务附件路由已在 DRF View/Serializer 上补充中文 `summary`、`description`、参数和响应 Schema，并出现在 `/api/docs/`。其他未实现路径不代表 Swagger 已提供。使用步骤见 [`swagger-guide.md`](../cooperate/swagger-guide.md)。
 
-## CRM 客户、订单、线下业务与跟进记录（OpenSpec `crm-manual-customers-followups`）
+## CRM 客户、订单、线下业务与跟进记录（OpenSpec `crm-manual-customers-followups`、`crm-authorization`）
 
-以下列出 CRM 现有接口及 `crm-manual-customers-followups` 已实现的增量接口。Web 端继续沿用现有管理端认证、授权和审计规则。App CRM 的所有查询和写入接口均仅允许启用的创始人访问；其他业务账号调用任一 App CRM 接口均返回 `403`。
+以下列出 CRM 接口。Web 端继续沿用现有管理端认证、授权和审计规则；App CRM 授权由创始人管理，后端按全局或单客户范围逐请求校验。
 
 ### Web 管理端 CRM
 
@@ -3632,40 +3632,58 @@ Web 客户资料 PATCH 仅接受实名、会员到期日、已省金额、活动
 
 | 方法与路径 | 用途 / 主要权限 |
 |---|---|
-| `GET /api/v1/app/crm/customers/?keyword=...` | 分页搜索所有来源的客户供列表及线下业务表单选择，不按会员或实名过滤；仅创始人 |
-| `GET /api/v1/app/crm/customer-candidates/?keyword=...` | 线下业务客户选择器的候选搜索；返回所有来源客户，不按会员或实名过滤；仅创始人 |
-| `POST /api/v1/app/crm/customers/` | 新建 App 来源客户档案；仅创始人；姓名／称呼必填，手机号和备注选填 |
-| `GET /api/v1/app/crm/customers/{customer_id}/` | 客户会员资料；仅创始人 |
-| `PATCH /api/v1/app/crm/customers/{customer_id}/` | 编辑客户档案；仅创始人；可编辑字段按客户来源限制，不能更改来源或商城用户名 |
-| `DELETE /api/v1/app/crm/customers/{customer_id}/` | 从客户资料卡编辑按钮旁的删除操作永久删除任一来源客户及其关联数据；仅创始人；成功返回 `204` |
-| `GET /api/v1/app/crm/customers/{customer_id}/orders/` | 查看该客户线上订单；仅创始人 |
-| `POST /api/v1/app/crm/customers/{customer_id}/orders/` | 为当前客户单条录入线上订单；仅创始人 |
-| `GET /api/v1/app/crm/orders/{order_id}/` | 查看线上订单详情；仅创始人 |
-| `PATCH /api/v1/app/crm/orders/{order_id}/` | 修改线上订单；仅创始人，客户关联保持不变 |
-| `DELETE /api/v1/app/crm/orders/{order_id}/` | 永久删除线上订单；仅创始人，成功返回 `204` |
-| `GET /api/v1/app/crm/customers/{customer_id}/offline-businesses/` | 查看该客户关联的线下业务及客户明细；仅创始人 |
-| `POST /api/v1/app/crm/customers/{customer_id}/offline-businesses/` | 从当前客户档案新建线下业务；仅创始人 |
-| `GET /api/v1/app/crm/offline-businesses/` | 分页查看全部线下业务；仅创始人 |
-| `POST /api/v1/app/crm/offline-businesses/` | 新建一条线下业务并关联一位或多位客户；仅创始人 |
-| `GET /api/v1/app/crm/offline-businesses/{business_id}/` | 查看共享业务信息和逐客户明细；仅创始人 |
-| `PATCH /api/v1/app/crm/offline-businesses/{business_id}/` | 修改共享业务信息；仅创始人。`business_list` 来源可调整客户明细集合，`customer_profile` 来源只能更新原客户明细 |
-| `DELETE /api/v1/app/crm/offline-businesses/{business_id}/` | 从业务列表删除整条业务及全部客户关联；单客户业务也可从该客户档案调用此接口删除；仅创始人 |
-| `PATCH /api/v1/app/crm/offline-businesses/{business_id}/customers/{customer_id}/` | 修改该客户的数量/人数、金额或备注；仅创始人 |
-| `DELETE /api/v1/app/crm/offline-businesses/{business_id}/customers/{customer_id}/` | 仅 `business_list` 来源允许移除客户关联；若为最后一位客户则清理业务；仅创始人 |
-| `GET /api/v1/app/crm/customers/{customer_id}/follow-ups/` | 查看该客户跟进记录；响应含创建者信息；仅创始人 |
-| `POST /api/v1/app/crm/customers/{customer_id}/follow-ups/` | 为当前客户创建跟进记录；仅创始人，跟进员工由认证账号确定 |
-| `PATCH /api/v1/app/crm/customers/{customer_id}/follow-ups/{follow_up_id}/` | 编辑跟进记录；仅创始人；保留原跟进员工 |
-| `DELETE /api/v1/app/crm/customers/{customer_id}/follow-ups/{follow_up_id}/` | 永久删除单条跟进记录；仅创始人；成功返回 `204` |
+| `GET /api/v1/app/crm/access/` | 当前启用 App 用户读取 CRM 入口和数据范围；无授权时 `200` 返回 `has_access=false` |
+| `GET /api/v1/app/crm/assignable-users/?keyword=...` | CRM 负责人和参与员工选择器；创始人及全局权限员工可搜索全公司有效员工，单客户权限可选择创始人及现有岗位可指派范围；不改变任务模块的员工选择权限 |
+| `GET /api/v1/app/crm/authorizations/` | 分页查看未过期的全局、有效及待生效单客户授权；仅创始人 |
+| `POST /api/v1/app/crm/authorizations/` | 授予员工全局 CRM 权限或指定客户权限；仅创始人 |
+| `DELETE /api/v1/app/crm/authorizations/{authorization_id}/` | 撤销一条授权；仅创始人；成功返回 `204` |
+| `GET /api/v1/app/crm/customers/?keyword=...` | 全局权限可搜索所有客户；单客户权限只返回获授权客户；用于客户列表及授权范围内详情导航 |
+| `GET /api/v1/app/crm/customer-candidates/?keyword=...` | 线下业务多客户选择器；仅创始人或全局 CRM 权限 |
+| `POST /api/v1/app/crm/customers/` | 新建 App 来源客户档案；仅创始人或全局 CRM 权限；姓名／称呼必填，手机号和备注选填 |
+| `GET /api/v1/app/crm/customers/{customer_id}/` | 查看客户资料；全局权限可访问全部客户，单客户权限仅限获授权客户 |
+| `PATCH /api/v1/app/crm/customers/{customer_id}/` | 编辑客户档案；仅创始人或全局 CRM 权限；不能更改来源或商城用户名 |
+| `DELETE /api/v1/app/crm/customers/{customer_id}/` | 永久删除任一来源客户及关联数据；仅创始人或全局 CRM 权限；成功返回 `204` |
+| `GET /api/v1/app/crm/customers/{customer_id}/orders/` | 查看该客户线上订单；需有全局权限或该客户的有效授权 |
+| `POST /api/v1/app/crm/customers/{customer_id}/orders/` | 为当前客户单条录入线上订单；需有全局权限或该客户的有效授权；服务端记录创建员工 |
+| `GET /api/v1/app/crm/orders/{order_id}/` | 查看线上订单；需全局权限或该订单所属客户的有效授权 |
+| `PATCH /api/v1/app/crm/orders/{order_id}/` | 修改线上订单；全局权限可修改任意订单，单客户权限仅限本人创建且属于授权客户的订单 |
+| `DELETE /api/v1/app/crm/orders/{order_id}/` | 永久删除线上订单；全局权限可删除任意订单，单客户权限仅限本人创建且属于授权客户的订单；成功返回 `204` |
+| `GET /api/v1/app/crm/customers/{customer_id}/offline-businesses/` | 查看该客户关联的线下业务及该客户明细；需有全局权限或该客户的有效授权 |
+| `POST /api/v1/app/crm/customers/{customer_id}/offline-businesses/` | 从当前客户档案新建单客户线下业务；需有全局权限或该客户的有效授权；服务端记录创建员工 |
+| `GET /api/v1/app/crm/offline-businesses/` | 分页查看业务；全局权限返回全部业务，单客户权限只返回关联授权客户的业务并过滤其他客户明细 |
+| `POST /api/v1/app/crm/offline-businesses/` | 新建并关联一位或多位客户的业务；仅创始人或全局 CRM 权限 |
+| `GET /api/v1/app/crm/offline-businesses/{business_id}/` | 查看共享业务；单客户权限只能访问关联授权客户的业务，并且响应不含其他客户身份或逐客户信息 |
+| `PATCH /api/v1/app/crm/offline-businesses/{business_id}/` | 修改业务；全局权限可修改任意业务，单客户权限仅限本人创建且关联至少一位授权客户的业务，提交的客户明细不能新增/移除关联 |
+| `DELETE /api/v1/app/crm/offline-businesses/{business_id}/` | 删除整条业务；全局权限可删除任意业务，单客户权限仅限本人创建且所有关联客户均在授权范围内；成功返回 `204` |
+| `PATCH /api/v1/app/crm/offline-businesses/{business_id}/customers/{customer_id}/` | 修改客户逐项明细；全局权限可修改，单客户权限仅限本人创建的授权客户业务 |
+| `DELETE /api/v1/app/crm/offline-businesses/{business_id}/customers/{customer_id}/` | 移除客户关联；仅创始人或全局 CRM 权限，且只允许 `business_list` 来源 |
+| `GET /api/v1/app/crm/customers/{customer_id}/follow-ups/` | 查看该客户跟进记录及创建者；需有全局权限或该客户的有效授权 |
+| `POST /api/v1/app/crm/customers/{customer_id}/follow-ups/` | 为当前客户创建跟进记录；需有全局权限或该客户的有效授权，创建员工由认证账号确定 |
+| `PATCH /api/v1/app/crm/customers/{customer_id}/follow-ups/{follow_up_id}/` | 编辑跟进记录；全局权限可编辑任意记录，单客户权限仅限本人创建的记录；保留原创建者 |
+| `DELETE /api/v1/app/crm/customers/{customer_id}/follow-ups/{follow_up_id}/` | 永久删除跟进记录；全局权限可删除任意记录，单客户权限仅限本人创建的记录；成功返回 `204` |
+
+`GET /api/v1/app/crm/access/` 的 `data` 包含 `has_access`、`global_access`、当前生效的 `customer_ids` 以及 `can_manage_authorizations`。员工端根据该响应显示 CRM 入口；权限仍由后端独立执行。授权创建请求使用 `scope=global` 或 `scope=customer`。`global` 仅提交 `employee_id`，不设置时间并永久有效；`customer` 必须提交 `employee_id`、`customer_id`、`starts_at` 和 `ends_at`。时间按 `Asia/Shanghai` 解释，授权有效区间为 `[starts_at, ends_at)`。授权列表 `data.results` 包含员工、范围、客户（如有）、开始/结束时间、`status`（`active` 或 `pending`）和创建时间；未来开始的授权显示为待生效。客户端不能指定授权人或创建者。员工、客户不存在或无效返回 `400`；重复全局授权或同员工同客户的重叠时间段返回 `409`。授权管理 API 仅创始人可调用，员工不能转授。授权列表返回未过期的客户授权及全部尚未撤销的全局授权；到期记录在访问校验及清理命令中物理删除。
+
+```json
+{"employee_id": 42, "scope": "global"}
+```
+
+```json
+{"employee_id": 42, "scope": "customer", "customer_id": 301,
+ "starts_at": "2026-12-23T09:00:00+08:00", "ends_at": "2027-01-06T18:00:00+08:00"}
+```
+
+所有 App 新建线上订单、线下业务和跟进记录时，响应包含只读 `created_by`（员工 ID、显示名），由后端从认证账号写入且不可由客户端更改。单客户权限员工的客户列表仅返回授权客户；业务详情共享字段可见，但 `customer_details` 只返回授权客户的明细，不能暴露其他客户姓名、ID、数量、金额或备注。客户候选搜索及业务列表多客户创建只允许全局权限。
 
 App 客户列表可以包含商城导入客户和 App 手工客户。会员筛选按会员到期资料分类，手工客户属于非会员；姓名状态筛选中，必填 `manual_display_name` 的 App 手工客户归入“已实名/已登记姓名”，没有 `real_name` 的商城客户归入“未实名”。手工姓名状态表示档案已登记姓名／称呼，不代表完成商城实名验证。`display_name` 优先返回商城实名、商城用户名，再回退到手工姓名／称呼。客户详情订单筛选复用 Web 的订单参数。App 手工创建的客户及订单不在 Web CRM 返回。App 不提供客户 Excel 导入、Web 订单批量维护或线下业务付款状态。
 
-线上订单 POST 的客户 ID 由路径确定，不接受正文覆盖（未知字段返回 `400`）。必填字段为 `order_number`、`goods_info`、`order_amount`、`paid_amount`、`order_status`、`payment_status`、`ordered_at`；两个状态字段为最多 100 个字符的非空原文。交易单号、收件人与物流信息可空，空字符串规范化为 `null`。金额不得为负；App 手工录入重复订单号返回 `409`，不创建重复订单；订单全局唯一约束跨客户生效。App 创始人可通过订单详情 PATCH 修改订单字段（不能更改客户关联），空白选填字段会清除原值；重复订单编号校验返回 `400`，并发冲突返回 `409`。DELETE 永久删除订单并返回 `204`。App 录入、编辑和删除均写入 App 操作审计 `crm` 模块，只保存对账字段，不保存收货人、手机号、地址与物流值。Web 线上订单 PATCH 可修正订单字段并同样校验订单编号唯一（重复时为字段校验 `400`）。
+线上订单 POST 的客户 ID 由路径确定，不接受正文覆盖（未知字段返回 `400`）。必填字段为 `order_number`、`goods_info`、`order_amount`、`paid_amount`、`order_status`、`payment_status`、`ordered_at`；两个状态字段为最多 100 个字符的非空原文。交易单号、收件人与物流信息可空，空字符串规范化为 `null`。金额不得为负；App 手工录入重复订单号返回 `409`，不创建重复订单；订单全局唯一约束跨客户生效。App 新建订单保存 `created_by`。全局权限可通过订单详情 PATCH/DELETE 维护任意订单；单客户权限只能维护本人创建且属于有效授权客户的订单。空白选填字段会清除原值；重复订单编号校验返回 `400`，并发冲突返回 `409`。App 录入、编辑和删除均写入 App 操作审计 `crm` 模块，只保存对账字段，不保存收货人、手机号、地址与物流值。Web 线上订单 PATCH 可修正订单字段并同样校验订单编号唯一（重复时为字段校验 `400`）。
 
 App 新建客户档案使用 `POST /api/v1/app/crm/customers/`，请求含必填 `manual_display_name` 和选填 `contact_phone`、`profile_note`；来源由服务端设置为 `app_manual`，商城账号及会员资料为空。客户 PATCH 按来源接受字段：`app_manual` 接受 `manual_display_name`、`contact_phone`、`profile_note`；`mall_import` 接受 `real_name`、`member_expires_on`、`member_saved_amount`、`member_activity_count`、`member_unwon_count`。来源和 `mall_username` 不可修改；未提供字段保持不变，显式提交空值可清空可空字段。商城资料手工更正仍可能被下一次 Excel 导入的非空值覆盖，导入空白字段保留原值。App 手工档案之间不做自动匹配或合并。Excel 仅按商城用户名匹配 `mall_import` 档案；即使同一个人后来出现在 Excel 中，导入也创建/更新另一条商城档案，不会与 App 手工档案关联或合并。客户列表及详情响应携带档案来源。App 手工创建的线上订单来源记为 `app_manual`；商城 Excel 导入的订单来源记为 `mall_import`。App 手工客户也允许单条录入线上订单，这些订单可在该 App 客户档案中查看。Web 客户和订单查询只返回 `mall_import` 数据。订单号全局唯一；若 Excel 行与已有 `app_manual` 订单撞号，该行在导入结果中返回订单编号冲突并跳过，不更新现有订单或客户归属。迁移使用匹配的 App CRM 创建审计记录回填历史 `app_manual` 订单，其余历史订单保留 `mall_import` 默认来源。
 
-App 客户资料卡中的删除按钮与“编辑客户资料”并排，mall_import 和 app_manual 两种来源均适用。客户端必须二次确认并说明将永久删除客户档案、全部线上订单、跟进记录及该客户的线下业务关联；同一共享业务若仍关联其他客户则保留，若变成无客户关联则同时清理业务和参与关系。删除成功返回 `204` 并返回客户列表。服务端按创始人权限校验并写入现有 App CRM 操作审计。
+App 客户资料卡中的删除按钮与“编辑客户资料”并排，mall_import 和 app_manual 两种来源均适用。客户端必须二次确认并说明将永久删除客户档案、全部线上订单、跟进记录及该客户的线下业务关联；同一共享业务若仍关联其他客户则保留，若变成无客户关联则同时清理业务和参与关系。仅创始人或全局 CRM 权限可删除客户。删除成功返回 `204` 并返回客户列表。服务端按当前授权校验并写入现有 App CRM 操作审计。
 
-跟进记录的 `POST /api/v1/app/crm/customers/{customer_id}/follow-ups/` 正文包含 `title`、`followed_up_at`、`content` 和可空的 `association_note`。跟进员工从当前认证账号取得，客户端不能指定或覆盖；`association_note` 仅为自由文本，不校验或保存线下业务外键。创建成功返回完整跟进记录，列表响应包含 `followed_by`（员工 ID、显示名）及创建时间。跟进记录 `PATCH` 仅接受 `title`、`followed_up_at`、`content` 和 `association_note`，不可更改客户归属或原跟进员工；省略字段保留原值，选填关联说明显式置空可清除。`DELETE` 永久删除单条记录并返回 `204`。App 删除前二次确认。仅创始人可创建、编辑或删除；这些操作写入现有 App CRM 操作审计。
+跟进记录的 `POST /api/v1/app/crm/customers/{customer_id}/follow-ups/` 正文包含 `title`、`followed_up_at`、`content` 和可空的 `association_note`。跟进员工从当前认证账号取得，客户端不能指定或覆盖；`association_note` 仅为自由文本，不校验或保存线下业务外键。创建成功返回完整跟进记录，列表响应包含 `followed_by`（员工 ID、显示名）及创建时间。跟进记录 `PATCH` 仅接受 `title`、`followed_up_at`、`content` 和 `association_note`，不可更改客户归属或原跟进员工；省略字段保留原值，选填关联说明显式置空可清除。`DELETE` 永久删除单条记录并返回 `204`。App 删除前二次确认。全局 CRM 权限可创建、编辑和删除任意记录；单客户权限可创建授权客户的记录，并且仅可编辑/删除本人创建的记录。跟进操作写入现有 App CRM 操作审计。
 
 线下业务 POST/PATCH 的共享字段为：
 
@@ -3684,9 +3702,9 @@ App 客户资料卡中的删除按钮与“编辑客户资料”并排，mall_im
 }
 ```
 
-`business_type` 的值为 `performance_ticket`、`private_banquet`、`enterprise_visit`、`salon`、`other`。响应包含只读的 `entry_source`（`customer_profile` 或 `business_list`），来源由 POST 路径确定且不可更改；旧记录在迁移后默认为 `business_list`。发生时间使用带时区的 ISO 8601 时间并且不能晚于当前时间。新建或新增关联时不校验客户是否拥有商城账号、实名或会员资格。候选客户接口 `GET /api/v1/app/crm/customer-candidates/` 按显示名、实名、商城用户名、手机号或商城订单收件手机号匹配关键词，并返回所有来源客户。客户档案入口仅接受一条客户明细，且明细中的 `customer_id` 必须等于路径 ID。`business_list` 来源可在后续 PATCH 中增加、移除客户；`customer_profile` 来源的 PATCH 必须保留原客户集合，尝试添加或移除时返回 `400`，直接调用客户关联 DELETE 也返回 `400`。`quantity` 为正整数，`amount` 为最多两位小数的非负十进制金额。
+`business_type` 的值为 `performance_ticket`、`private_banquet`、`enterprise_visit`、`salon`、`other`。响应包含只读的 `entry_source`（`customer_profile` 或 `business_list`），来源由 POST 路径确定且不可更改；旧记录在迁移后默认为 `business_list`。发生时间使用带时区的 ISO 8601 时间并且不能晚于当前时间。新建或新增关联时不校验客户是否拥有商城账号、实名或会员资格。候选客户接口 `GET /api/v1/app/crm/customer-candidates/` 按显示名、实名、商城用户名、手机号或商城订单收件手机号匹配关键词，并返回所有来源客户，仅全局 CRM 权限可用。客户档案入口仅接受一条客户明细，且明细中的 `customer_id` 必须等于路径 ID。`business_list` 来源可在后续 PATCH 中增加、移除客户；`customer_profile` 来源的 PATCH 必须保留原客户集合，尝试添加或移除时返回 `400`，直接调用客户关联 DELETE 也返回 `400`。`quantity` 为正整数，`amount` 为最多两位小数的非负十进制金额。App 创建时 `created_by` 由认证账号写入；单客户权限仅能从客户档案创建，无法创建多客户业务。
 
-线下业务列表按发生时间和 ID 降序分页。响应包含 `primary_responsible` 和 `participants`（员工 ID 和显示名）、`customer_count`（全部关联客户数）以及 `customer_details`（含客户 ID、客户姓名和逐客户字段）。从客户档案查询时，`customer_details` 仅包含当前客户，从业务列表或业务详情查询时包含全部关联客户。整条删除前由 App 使用 `customer_count` 显示影响范围。
+线下业务列表按发生时间和 ID 降序分页。响应包含 `primary_responsible` 和 `participants`（员工 ID 和显示名）、只读 `created_by`（员工 ID 和显示名）、`can_edit`、`can_delete`、`customer_count` 以及 `customer_details`。全局权限下 `customer_count` 和明细覆盖全部关联客户；单客户权限下数量和明细只覆盖授权范围内客户，且不得据此暴露其他客户身份或逐客户字段。单客户员工只可编辑本人创建且关联授权客户的业务；提交客户明细时不能添加或移除关联，服务端保留被过滤的未授权明细。整条业务删除只在所有关联客户都处于当前授权范围时开放。
 
 修改共享字段会更新所有关联客户所见的信息。整条 PATCH 省略 `customer_details` 时保留现有关联；提交该字段时按非空集合替换，校验新增客户，已有客户即使会员已过期也可编辑或保留。逐客户 PATCH 只更新该客户明细。两个 DELETE 接口成功时均返回 `204`，无响应体。
 
@@ -3694,4 +3712,4 @@ App 客户资料卡中的删除按钮与“编辑客户资料”并排，mall_im
 
 Web 端所有 CRM 客户/订单写操作（导入、客户修改/删除、订单修改/删除）写入 `AdminAuditLog` 的 `crm` 模块；App 单条订单录入写入 `AppOperationAuditLog` 的 `crm` 模块。CRM 响应统一使用 `no-store` 缓存控制，避免客户资料被缓存。
 
-错误约定：字段或 Excel 行校验错误返回 `400`；未认证返回 `401`；非创始人调用 App 写接口返回 `403`；资源不存在或关联不可见返回 `404`；重复的 App 手工订单编号返回 `409`。全部 CRM API 使用本文件第 5 节的通用 JSON 响应外壳。
+错误约定：字段或 Excel 行校验错误返回 `400`；未认证返回 `401`；无有效 CRM 授权或违反写入范围/创建者规则返回 `403`；单客户授权下的其他客户资源按不可见资源返回 `404`；重复的 App 手工订单编号返回 `409`。全部 CRM API 使用本文件第 5 节的通用 JSON 响应外壳。

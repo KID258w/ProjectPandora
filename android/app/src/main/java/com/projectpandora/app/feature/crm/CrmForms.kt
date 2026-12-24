@@ -183,7 +183,10 @@ private data class OnlineOrderSeed(val customer: Customer, val order: JsonObject
 private data class OfflineSeed(val row: JsonObject?, val links: List<OfflineLink>, val fixed: Customer?)
 
 @Composable
-internal fun OfflineForm(repo: CrmRepository, id: Long?, lockedId: Long?, back: () -> Unit, onSaved: () -> Unit) {
+internal fun OfflineForm(
+    repo: CrmRepository, id: Long?, lockedId: Long?, customerScoped: Boolean = false,
+    back: () -> Unit, onSaved: () -> Unit,
+) {
     CrmLayout(if (id == null) "录入线下业务" else "编辑线下业务", back) {
         CrmLoad(repo, id, lockedId, load = {
             val row = id?.let { repo.getBusiness(it) }
@@ -195,7 +198,7 @@ internal fun OfflineForm(repo: CrmRepository, id: Long?, lockedId: Long?, back: 
                 lockedId != null && id != null && seed.row?.string("entry_source") == "customer_profile"
                     && (links.size != 1 || links.none { it.customerId == lockedId }) ->
                     CrmProblem("此业务不再只关联当前客户。请返回档案，仅编辑该客户的明细。")
-                else -> OfflineFields(repo, id, seed, links, back, onSaved)
+                else -> OfflineFields(repo, id, lockedId, customerScoped, seed, links, back, onSaved)
             }
         }
     }
@@ -203,7 +206,8 @@ internal fun OfflineForm(repo: CrmRepository, id: Long?, lockedId: Long?, back: 
 
 @Composable
 private fun OfflineFields(
-    repo: CrmRepository, id: Long?, seed: OfflineSeed, original: List<OfflineLink>,
+    repo: CrmRepository, id: Long?, lockedId: Long?, customerScoped: Boolean,
+    seed: OfflineSeed, original: List<OfflineLink>,
     back: () -> Unit, onSaved: () -> Unit,
 ) {
     var attempted by rememberSaveable { mutableStateOf(false) }
@@ -219,8 +223,12 @@ private fun OfflineFields(
     }
     var description by rememberSaveable { mutableStateOf(row?.string("description").orEmpty()) }
     val profileOrigin = row?.string("entry_source") == "customer_profile" || (row == null && seed.fixed != null)
+    val lockCustomerSelection = profileOrigin || (customerScoped && id != null)
+    val initialLinks = if (customerScoped && lockedId != null && id != null) {
+        original.filter { it.customerId == lockedId }
+    } else original
     var links by rememberSaveable(stateSaver = offlineLinksSaver) {
-        mutableStateOf(if (seed.fixed != null) listOf(seed.fixed.newLink()) else original)
+        mutableStateOf(if (seed.fixed != null) listOf(seed.fixed.newLink()) else initialLinks)
     }
     var pickCustomers by remember { mutableStateOf(false) }
     var pickPeople by remember { mutableStateOf<String?>(null) }
@@ -239,8 +247,9 @@ private fun OfflineFields(
             CrmField("业务说明", description, { description = it }, singleLine = false)
         }
         CrmText("客户明细", type = CrmType.Section, modifier = Modifier.padding(top = 4.dp))
-        if (profileOrigin) {
-            CrmText("此业务从客户档案录入，关联客户固定：${links.joinToString("、") { it.name }}",
+        if (lockCustomerSelection) {
+            CrmText(if (profileOrigin) "此业务从客户档案录入，关联客户固定：${links.joinToString("、") { it.name }}"
+                else "单客户权限下只能维护已授权客户明细：${links.joinToString("、") { it.name }}",
                 type = CrmType.Meta, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
             CrmOutline("搜索并选择客户（${links.size}）",
@@ -264,8 +273,12 @@ private fun OfflineFields(
         pickCustomers = false
     }
     val peopleMode = pickPeople
-    if (peopleMode != null) PeoplePicker(repo, peopleMode == "owner",
-        if (peopleMode == "owner") listOfNotNull(owner) else participants, { pickPeople = null }) { values, labels ->
+    if (peopleMode != null) CrmPeoplePicker(
+        repo = repo,
+        single = peopleMode == "owner",
+        initial = if (peopleMode == "owner") listOfNotNull(owner) else participants,
+        close = { pickPeople = null },
+    ) { values, labels ->
         peopleLabels.putAll(labels)
         if (peopleMode == "owner") owner = values.singleOrNull() else participants = ArrayList(values)
         pickPeople = null
@@ -345,18 +358,27 @@ private fun EligiblePicker(repo: CrmRepository, selected: List<OfflineLink>, clo
 }
 
 @Composable
-private fun PeoplePicker(repo: CrmRepository, single: Boolean, initial: List<Long>, close: () -> Unit,
-                         apply: (List<Long>, Map<Long, String>) -> Unit) {
+internal fun CrmPeoplePicker(
+    repo: CrmRepository,
+    single: Boolean,
+    initial: List<Long>,
+    title: String = if (single) "选择主要负责人" else "选择参与员工",
+    excludeFounder: Boolean = false,
+    close: () -> Unit,
+    apply: (List<Long>, Map<Long, String>) -> Unit,
+) {
     var search by remember { mutableStateOf("") }
     var picked by remember { mutableStateOf(initial.toSet()) }
     var expanded by remember(single) { mutableStateOf(emptySet<String>()) }
     var labels by remember { mutableStateOf(emptyMap<Long, String>()) }
-    AlertDialog(onDismissRequest = close, title = { CrmText(if (single) "选择主要负责人" else "选择参与员工", type = CrmType.Section) },
+    AlertDialog(onDismissRequest = close, title = { CrmText(title, type = CrmType.Section) },
         text = {
             Column(Modifier.heightIn(max = 400.dp)) {
-                CrmField("搜索员工姓名或职位", search, { search = it })
+                CrmField("搜索员工姓名、职位或部门/团队", search, { search = it })
                 CrmLoad(repo, load = {
-                    val users = repo.people().filter { it.long("id") > 0 }
+                    val users = repo.people().filter {
+                        it.long("id") > 0 && (!excludeFounder || it.string("business_role") != "founder")
+                    }
                     val tree = runCatching { repo.organizationTree() }.getOrNull()
                     users to tree
                 }) { (users, tree) ->

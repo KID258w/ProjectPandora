@@ -5,7 +5,7 @@ from rest_framework import serializers
 
 from apps.accounts.api_serializers import StrictInputMixin
 
-from .models import Customer, CustomerFollowUp, OnlineOrder
+from .models import CrmAuthorization, Customer, CustomerFollowUp, OnlineOrder
 
 
 class NullableStringField(serializers.CharField):
@@ -45,6 +45,53 @@ class CustomerSerializer(serializers.Serializer):
     profile_imported_at = serializers.DateTimeField(allow_null=True)
     created_at = serializers.DateTimeField()
     updated_at = serializers.DateTimeField()
+
+
+class CrmAccessSerializer(serializers.Serializer):
+    has_access = serializers.BooleanField()
+    global_access = serializers.BooleanField()
+    customer_ids = serializers.ListField(child=serializers.IntegerField())
+    can_manage_authorizations = serializers.BooleanField()
+
+
+class CrmStaffSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    display_name = serializers.CharField()
+    business_role = serializers.CharField()
+    department_name = serializers.CharField(allow_null=True)
+    team_name = serializers.CharField(allow_null=True)
+
+
+class CrmAuthorizationCreateInputSerializer(StrictInputMixin, serializers.Serializer):
+    employee_id = serializers.IntegerField(min_value=1)
+    scope = serializers.ChoiceField(choices=CrmAuthorization.Scope.choices)
+    customer_id = serializers.IntegerField(min_value=1, required=False)
+    starts_at = serializers.DateTimeField(required=False)
+    ends_at = serializers.DateTimeField(required=False)
+
+    def validate(self, attrs):
+        scope = attrs["scope"]
+        if scope == CrmAuthorization.Scope.GLOBAL:
+            if any(key in attrs for key in ("customer_id", "starts_at", "ends_at")):
+                raise serializers.ValidationError("全局权限不填写客户和生效期限。")
+        elif not all(key in attrs for key in ("customer_id", "starts_at", "ends_at")):
+            raise serializers.ValidationError("单客户权限必须填写客户、生效时间和结束时间。")
+        elif attrs["starts_at"] >= attrs["ends_at"]:
+            raise serializers.ValidationError({"ends_at": "结束时间必须晚于生效时间。"})
+        return attrs
+
+
+class CrmAuthorizationSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    employee_id = serializers.IntegerField()
+    employee_name = serializers.CharField()
+    scope = serializers.ChoiceField(choices=CrmAuthorization.Scope.choices)
+    customer_id = serializers.IntegerField(allow_null=True)
+    customer_name = serializers.CharField(allow_null=True)
+    starts_at = serializers.DateTimeField(allow_null=True)
+    ends_at = serializers.DateTimeField(allow_null=True)
+    status = serializers.ChoiceField(choices=("active", "pending"))
+    created_at = serializers.DateTimeField()
 
 
 class CustomerUpdateInputSerializer(StrictInputMixin, serializers.Serializer):
@@ -115,6 +162,11 @@ class AppCustomerUpdateInputSerializer(StrictInputMixin, serializers.Serializer)
         return attrs
 
 
+class CrmStaffReferenceSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    display_name = serializers.CharField()
+
+
 class CustomerFollowUpSerializer(serializers.Serializer):
     id = serializers.IntegerField()
     customer_id = serializers.IntegerField()
@@ -122,13 +174,9 @@ class CustomerFollowUpSerializer(serializers.Serializer):
     followed_up_at = serializers.DateTimeField()
     content = serializers.CharField()
     association_note = serializers.CharField(allow_null=True)
-    followed_by = serializers.SerializerMethodField()
+    followed_by = CrmStaffReferenceSerializer(source="created_by", read_only=True)
     created_at = serializers.DateTimeField()
     updated_at = serializers.DateTimeField()
-
-    def get_followed_by(self, instance):
-        user = instance.created_by
-        return {"id": user.pk, "display_name": user.display_name}
 
 
 class CustomerFollowUpCreateInputSerializer(StrictInputMixin, serializers.Serializer):
@@ -164,6 +212,11 @@ class OrderSerializer(serializers.Serializer):
     ordered_at = serializers.DateTimeField()
     created_at = serializers.DateTimeField()
     updated_at = serializers.DateTimeField()
+
+class AppOrderSerializer(OrderSerializer):
+    """App-only order response includes the creator for scoped edit controls."""
+
+    created_by = CrmStaffReferenceSerializer(allow_null=True, read_only=True)
 
 
 class OrderUpdateInputSerializer(StrictInputMixin, serializers.Serializer):

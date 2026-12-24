@@ -3,8 +3,9 @@ from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import generics, status
 from rest_framework.response import Response
 
-from apps.accounts.authentication import IsActiveFounder, IsBusinessUser
+from apps.accounts.authentication import IsBusinessUser
 from apps.core.api import BusinessAPIView, NoStoreMixin, StandardPagination
+from apps.crm.authorization import HasCrmAccess, require_customer_access, require_global_access
 
 from .serializers import (
     CustomerDetailFields,
@@ -25,7 +26,7 @@ from .services import (
 
 
 class CrmOfflineView(NoStoreMixin, BusinessAPIView):
-    permission_classes = [IsBusinessUser, IsActiveFounder]
+    permission_classes = [IsBusinessUser, HasCrmAccess]
     pagination_class = None
 
 
@@ -34,7 +35,7 @@ class OfflineBusinessListView(CrmOfflineView, generics.ListAPIView):
     pagination_class = StandardPagination
 
     def get_queryset(self):
-        return offline_businesses()
+        return offline_businesses(user=self.request.user)
 
     @extend_schema(
         summary="登记线下业务",
@@ -53,8 +54,9 @@ class OfflineBusinessListView(CrmOfflineView, generics.ListAPIView):
 class CustomerOfflineBusinessListView(OfflineBusinessListView):
     def get_queryset(self):
         customer_id = self.kwargs["customer_id"]
+        require_customer_access(self.request.user, customer_id)
         get_object_or_404(customer_model(), pk=customer_id)
-        return offline_businesses(customer_id)
+        return offline_businesses(customer_id, user=self.request.user)
 
     @extend_schema(
         summary="从当前客户档案登记线下业务",
@@ -70,7 +72,7 @@ class OfflineBusinessDetailView(CrmOfflineView, generics.RetrieveAPIView):
     lookup_url_kwarg = "business_id"
 
     def get_queryset(self):
-        return offline_businesses()
+        return offline_businesses(user=self.request.user)
 
     @extend_schema(summary="修改线下业务", request=OfflineBusinessPatch, responses=OfflineBusinessSerializer)
     def patch(self, request, business_id):
@@ -109,6 +111,7 @@ class CustomerCandidateListView(CrmOfflineView, generics.ListAPIView):
     pagination_class = StandardPagination
 
     def get_queryset(self):
+        require_global_access(self.request.user)
         return customer_candidates(self.request.query_params.get("keyword", "").strip())
 
     @extend_schema(

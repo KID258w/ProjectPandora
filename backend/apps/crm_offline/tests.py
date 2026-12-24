@@ -8,13 +8,14 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import AccessToken
 
-from apps.accounts.models import AppOperationAuditLog, Department, User
+from apps.accounts.models import AppOperationAuditLog, Department, Team, User
 
 if not apps.is_installed("apps.crm_offline"):
     raise SkipTest("Use config.crm_contract_test_settings to test offline CRM before the orders app is installed.")
 
 from .models import OfflineBusiness, OfflineBusinessCustomer, OfflineBusinessParticipant
 from .services import customer_model
+from apps.crm.models import CrmAuthorization
 
 
 class OfflineBusinessTests(TestCase):
@@ -185,12 +186,12 @@ class OfflineBusinessTests(TestCase):
         )
         self.assertTrue(OfflineBusinessParticipant.objects.filter(business_id=shared).exists())
 
-    def test_non_founder_can_read_and_is_denied_at_each_write_route(self):
+    def test_employee_without_crm_grant_is_denied_at_every_route(self):
         business_id = self.create(self.first, self.second)["id"]
         manager = self.authenticated(self.manager)
         for url in (self.list_url(), self.list_url(self.first), self.business_url(business_id),
                     f"{self.base}eligible-customers/"):
-            self.assertEqual(manager.get(url).status_code, 200)
+            self.assertEqual(manager.get(url).status_code, 403)
         for method, url in (
             ("post", self.list_url()), ("post", self.list_url(self.first)),
             ("patch", self.business_url(business_id)), ("delete", self.business_url(business_id)),
@@ -201,6 +202,121 @@ class OfflineBusinessTests(TestCase):
         self.assertEqual(self.authenticated(self.admin).get(self.list_url()).status_code, 403)
         User.objects.filter(pk=self.founder.pk).update(is_active=False)
         self.assertEqual(self.api.post(self.list_url(), self.payload(self.first), format="json").status_code, 401)
+
+    def test_global_grant_can_create_and_manage_a_shared_business(self):
+        grant = self.api.post(
+            f"{self.base}authorizations/",
+            {"employee_id": self.manager.pk, "scope": "global"},
+            format="json",
+        )
+        self.assertEqual(grant.status_code, 201, grant.data)
+        manager = self.authenticated(self.manager)
+
+        created = manager.post(self.list_url(), self.payload(self.first, self.second), format="json")
+        self.assertEqual(created.status_code, 201, created.data)
+        data = created.data["data"]
+        self.assertEqual(data["created_by"]["id"], self.manager.pk)
+        self.assertEqual(data["customer_count"], 2)
+        self.assertTrue(data["can_edit"])
+        self.assertTrue(data["can_delete"])
+
+        updated = manager.patch(
+            self.business_url(data["id"]), {"name": "全局权限员工编辑"}, format="json",
+        )
+        self.assertEqual(updated.status_code, 200, updated.data)
+        self.assertEqual(updated.data["data"]["name"], "全局权限员工编辑")
+        self.assertEqual(manager.delete(self.business_url(data["id"])).status_code, 204)
+
+    def test_global_grantee_can_assign_staff_across_departments(self):
+        other_department = Department.objects.create(name="运营部")
+        other_team = Team.objects.create(name="活动组", department=other_department)
+        other_manager = User.objects.create_user(
+            username="other-manager", display_name="其他部门经理", account_type=User.AccountType.BUSINESS,
+            business_role=User.Role.DEPARTMENT_MANAGER, department=other_department, manager=self.founder,
+        )
+        other_leader = User.objects.create_user(
+            username="other-leader", display_name="其他团队主管", account_type=User.AccountType.BUSINESS,
+            business_role=User.Role.TEAM_LEADER, department=other_department, team=other_team,
+            manager=other_manager,
+        )
+        other_employee = User.objects.create_user(
+            username="other-employee", display_name="其他部门员工", account_type=User.AccountType.BUSINESS,
+            business_role=User.Role.EMPLOYEE, department=other_department, team=other_team,
+            manager=other_leader,
+        )
+        grant = self.api.post(
+            f"{self.base}authorizations/",
+            {"employee_id": self.manager.pk, "scope": "global"},
+            format="json",
+        )
+        self.assertEqual(grant.status_code, 201, grant.data)
+        manager = self.authenticated(self.manager)
+        payload = self.payload(self.first, self.second)
+        payload["primary_responsible_id"] = other_leader.pk
+        payload["participant_ids"] = [other_employee.pk]
+
+        created = manager.post(self.list_url(), payload, format="json")
+        self.assertEqual(created.status_code, 201, created.data)
+        self.assertEqual(created.data["data"]["primary_responsible"]["id"], other_leader.pk)
+        self.assertEqual(created.data["data"]["participant_ids"], [other_employee.pk])
+
+    def test_customer_grant_redacts_shared_details_and_limits_business_writes(self):
+        shared_id = self.create(self.first, self.second)["id"]
+        starts_at = timezone.now() - timedelta(minutes=1)
+        ends_at = timezone.now() + timedelta(days=1)
+        grant = self.api.post(
+            f"{self.base}authorizations/",
+            {
+                "employee_id": self.manager.pk,
+                "scope": "customer",
+                "customer_id": self.first.pk,
+                "starts_at": starts_at.isoformat(),
+                "ends_at": ends_at.isoformat(),
+            },
+            format="json",
+        )
+        self.assertEqual(grant.status_code, 201, grant.data)
+        manager = self.authenticated(self.manager)
+
+        listed = manager.get(self.list_url())
+        self.assertEqual(listed.status_code, 200, listed.data)
+        row = listed.data["data"]["results"][0]
+        self.assertEqual(row["id"], shared_id)
+        self.assertEqual(row["customer_count"], 1)
+        self.assertEqual([detail["customer_id"] for detail in row["customer_details"]], [self.first.pk])
+        self.assertNotIn(self.second.real_name, str(row))
+        self.assertFalse(row["can_edit"])
+        self.assertFalse(row["can_delete"])
+        self.assertEqual(manager.get(self.list_url(self.first)).status_code, 200)
+        self.assertEqual(manager.get(self.list_url(self.second)).status_code, 404)
+        self.assertEqual(manager.get(f"{self.base}customer-candidates/").status_code, 403)
+
+        self.assertEqual(manager.patch(
+            self.business_url(shared_id), {"name": "不能改他人业务"}, format="json",
+        ).status_code, 403)
+        self.assertEqual(manager.delete(self.business_url(shared_id)).status_code, 403)
+
+        own_payload = self.payload(self.first)
+        own_payload["primary_responsible_id"] = self.founder.pk
+        created = manager.post(self.list_url(self.first), own_payload, format="json")
+        self.assertEqual(created.status_code, 201, created.data)
+        self.assertEqual(created.data["data"]["primary_responsible"]["id"], self.founder.pk)
+        owned_id = created.data["data"]["id"]
+        self.assertEqual(created.data["data"]["created_by"]["id"], self.manager.pk)
+        self.assertTrue(created.data["data"]["can_edit"])
+        self.assertTrue(created.data["data"]["can_delete"])
+
+        updated = manager.patch(
+            self.business_url(owned_id), {"name": "本人编辑"}, format="json",
+        )
+        self.assertEqual(updated.status_code, 200, updated.data)
+        self.assertEqual(updated.data["data"]["name"], "本人编辑")
+        add_other_customer = manager.patch(
+            self.business_url(owned_id), self.payload(self.first, self.second), format="json",
+        )
+        self.assertEqual(add_other_customer.status_code, 403, add_other_customer.data)
+        self.assertEqual(manager.delete(self.link_url(owned_id, self.first)).status_code, 400)
+        self.assertEqual(manager.delete(self.business_url(owned_id)).status_code, 204)
 
     def test_invalid_values_leave_business_and_audit_unchanged(self):
         cases = [

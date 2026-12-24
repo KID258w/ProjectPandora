@@ -13,6 +13,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.google.gson.JsonObject
 import com.projectpandora.app.core.network.array
+import com.projectpandora.app.core.network.bool
 import com.projectpandora.app.core.network.json
 import com.projectpandora.app.core.network.obj
 import com.projectpandora.app.core.network.long
@@ -28,7 +29,7 @@ internal fun CrmFact(label: String, value: String) {
 }
 
 @Composable
-internal fun CustomerProfile(repo: CrmRepository, id: Long, canWrite: Boolean, back: () -> Unit,
+internal fun CustomerProfile(repo: CrmRepository, id: Long, access: CrmAccess, back: () -> Unit,
                              openBusiness: (Long) -> Unit, online: () -> Unit, offline: () -> Unit,
                              editOrder: (Long) -> Unit, editCustomer: () -> Unit,
                              onCustomerDeleted: () -> Unit, orderRefreshKey: Int,
@@ -54,8 +55,9 @@ internal fun CustomerProfile(repo: CrmRepository, id: Long, canWrite: Boolean, b
     var deleteCustomerError by remember { mutableStateOf("") }
     val orderActionScope = rememberCoroutineScope()
     val customerActionScope = rememberCoroutineScope()
+    val canCreateForCustomer = access.canViewCustomer(id)
     CrmLayout("客户档案", back, actions = {
-        if (canWrite) {
+        if (canCreateForCustomer) {
             CrmPrimary("新建跟进", {
                 tab = 2
                 followupEditorTarget = null
@@ -94,7 +96,7 @@ internal fun CustomerProfile(repo: CrmRepository, id: Long, canWrite: Boolean, b
                         }
                     }
                 }
-                if (canWrite) {
+                if (access.globalAccess) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         CrmOutline("编辑客户资料", editCustomer, Modifier.testTag("crm-edit-customer-profile"))
                         TextButton(onClick = {
@@ -149,7 +151,7 @@ internal fun CustomerProfile(repo: CrmRepository, id: Long, canWrite: Boolean, b
                             CrmFact("跟进员工", row.obj("followed_by")?.string("display_name").orEmpty())
                             CrmFact("跟进正文", row.string("content"))
                             CrmFact("关联说明", row.string("association_note"))
-                            if (canWrite) {
+                            if (access.canEditRecord(row.obj("followed_by")?.long("id"))) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                     TextButton(onClick = {
                                         followupEditorTarget = row
@@ -169,7 +171,7 @@ internal fun CustomerProfile(repo: CrmRepository, id: Long, canWrite: Boolean, b
                     },
                 )
             }
-            if (showRecord && canWrite) AlertDialog(
+            if (showRecord && canCreateForCustomer) AlertDialog(
                 onDismissRequest = { showRecord = false }, title = { CrmText("为 ${c.displayName} 录入", type = CrmType.Section) },
                 text = {
                     Column {
@@ -277,7 +279,7 @@ internal fun CustomerProfile(repo: CrmRepository, id: Long, canWrite: Boolean, b
                 }
             }, confirmButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    if (canWrite) {
+                    if (access.canEditRecord(item.obj("created_by")?.long("id"))) {
                         TextButton({ order = null; editOrder(item.long("id")) }, Modifier.testTag("crm-edit-order")) {
                             CrmText("编辑", type = CrmType.Action)
                         }
@@ -430,12 +432,18 @@ private fun OrderFilters(current: Map<String, String>, close: () -> Unit, apply:
 }
 
 @Composable
-internal fun BusinessProfile(repo: CrmRepository, id: Long, customerId: Long?, canWrite: Boolean,
+internal fun BusinessProfile(repo: CrmRepository, id: Long, customerId: Long?, access: CrmAccess,
                               businessRefreshKey: Int,
                               back: () -> Unit, edit: () -> Unit, editLink: () -> Unit, onDeleted: () -> Unit) {
     CrmLayout("线下业务详情", back) {
         CrmLoad(repo, id, businessRefreshKey, load = { repo.getBusiness(id).let { it to it.offlineLinks() } }) { (row, links) ->
-            val scope = editScope(canWrite, customerId, links.map { it.customerId })
+            val canEdit = row.bool("can_edit") && access.canEditRecord(row.obj("created_by")?.long("id"))
+            val canDelete = row.bool("can_delete")
+            val scope = when {
+                !canEdit -> EditScope.NONE
+                access.globalAccess && customerId != null && links.size > 1 -> EditScope.LINK
+                else -> EditScope.WHOLE
+            }
             val shown = if (customerId == null) links else links.filter { it.customerId == customerId }
             var ask by remember { mutableStateOf(false) }
             var busy by remember { mutableStateOf(false) }
@@ -468,7 +476,7 @@ internal fun BusinessProfile(repo: CrmRepository, id: Long, customerId: Long?, c
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         CrmOutline(if (scope == EditScope.LINK) "编辑本客户明细" else "编辑业务",
                             if (scope == EditScope.LINK) editLink else edit, enabled = !busy)
-                        TextButton({ ask = true }, Modifier.testTag("crm-delete-scope"), enabled = !busy) {
+                        if (canDelete || (access.globalAccess && scope == EditScope.LINK)) TextButton({ ask = true }, Modifier.testTag("crm-delete-scope"), enabled = !busy) {
                             CrmText(if (scope == EditScope.LINK) "移除本客户关联" else "删除整条业务", type = CrmType.Action, color = MaterialTheme.colorScheme.error)
                         }
                     }

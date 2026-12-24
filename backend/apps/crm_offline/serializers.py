@@ -3,8 +3,9 @@ from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from apps.accounts.api_serializers import StrictInputMixin
+from apps.crm.authorization import has_global_access
 
-from .models import OfflineBusiness
+from .models import OfflineBusiness, OfflineBusinessCustomer
 
 
 def id_field():
@@ -71,6 +72,11 @@ class StaffReferenceSerializer(serializers.Serializer):
     display_name = serializers.CharField()
 
 
+class CreatorReferenceSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    display_name = serializers.CharField()
+
+
 class CustomerReferenceSerializer(serializers.Serializer):
     id = serializers.IntegerField()
     source = serializers.CharField()
@@ -94,6 +100,9 @@ class OfflineBusinessSerializer(serializers.ModelSerializer):
     primary_responsible = StaffReferenceSerializer(read_only=True)
     participant_ids = serializers.SerializerMethodField()
     participants = serializers.SerializerMethodField()
+    created_by = CreatorReferenceSerializer(allow_null=True, read_only=True)
+    can_edit = serializers.SerializerMethodField()
+    can_delete = serializers.SerializerMethodField()
     customer_count = serializers.IntegerField(read_only=True)
     customer_details = CustomerDetailSerializer(many=True, read_only=True)
 
@@ -101,7 +110,7 @@ class OfflineBusinessSerializer(serializers.ModelSerializer):
         model = OfflineBusiness
         fields = [
             "id", "business_type", "entry_source", "name", "occurred_at", "primary_responsible_id",
-            "primary_responsible", "participant_ids", "participants", "description",
+            "primary_responsible", "participant_ids", "participants", "created_by", "can_edit", "can_delete", "description",
             "customer_count", "customer_details", "created_at", "updated_at",
         ]
 
@@ -112,3 +121,14 @@ class OfflineBusinessSerializer(serializers.ModelSerializer):
     def get_participants(self, instance):
         users = [participant.user for participant in instance.participants.all()]
         return StaffReferenceSerializer(users, many=True).data
+
+    def get_can_edit(self, instance) -> bool:
+        user = self.context["request"].user
+        return has_global_access(user) or instance.created_by_id == user.pk
+
+    def get_can_delete(self, instance) -> bool:
+        user = self.context["request"].user
+        if has_global_access(user):
+            return True
+        total_count = OfflineBusinessCustomer.objects.filter(business_id=instance.pk).count()
+        return instance.created_by_id == user.pk and total_count > 0 and total_count == instance.customer_count

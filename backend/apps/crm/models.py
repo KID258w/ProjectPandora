@@ -132,6 +132,54 @@ class CustomerFollowUp(models.Model):
         return self.title
 
 
+class CrmAuthorization(models.Model):
+    """Founder-managed CRM access for one employee."""
+
+    class Scope(models.TextChoices):
+        GLOBAL = "global", "全局"
+        CUSTOMER = "customer", "单客户"
+
+    employee = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="crm_authorizations",
+    )
+    scope = models.CharField(max_length=16, choices=Scope.choices)
+    customer = models.ForeignKey(
+        Customer, null=True, blank=True, on_delete=models.CASCADE,
+        related_name="crm_authorizations",
+    )
+    starts_at = models.DateTimeField(null=True, blank=True)
+    ends_at = models.DateTimeField(null=True, blank=True)
+    granted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="granted_crm_authorizations",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "crm_authorization"
+        ordering = ["-created_at", "-id"]
+        indexes = [
+            models.Index(fields=["employee", "scope"], name="crm_auth_employee_scope_idx"),
+            models.Index(fields=["employee", "customer"], name="crm_auth_employee_cust_idx"),
+            models.Index(fields=["ends_at"], name="crm_auth_ends_idx"),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(scope="global", customer__isnull=True, starts_at__isnull=True, ends_at__isnull=True)
+                    | models.Q(
+                        scope="customer", customer__isnull=False,
+                        starts_at__isnull=False, ends_at__isnull=False,
+                        ends_at__gt=models.F("starts_at"),
+                    )
+                ),
+                name="crm_auth_scope_dates_valid",
+            ),
+            models.UniqueConstraint(
+                fields=["employee"], condition=models.Q(scope="global"), name="crm_auth_global_unique",
+            ),
+        ]
+
+
 class OnlineOrder(models.Model):
     """线上商城订单；保留商城原始订单状态和支付状态，订单编号全局唯一。"""
 
@@ -149,6 +197,10 @@ class OnlineOrder(models.Model):
         UNPAID = "unpaid", "未支付"
 
     customer = models.ForeignKey(Customer, on_delete=models.CASCADE, related_name="online_orders")
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT,
+        related_name="crm_online_orders_created",
+    )
     source = models.CharField(max_length=16, choices=Source.choices, default=Source.MALL_IMPORT)
     order_number = models.CharField(max_length=128, unique=True)
     transaction_number = models.CharField(max_length=128, null=True, blank=True)

@@ -37,6 +37,7 @@ ALLOWED_VALUE_FIELDS = {
     Module.CRM: frozenset({
         "customer_id", "order_number", "goods_info", "order_amount", "paid_amount",
         "order_status", "payment_status", "ordered_at",
+        "employee_id", "scope", "starts_at", "ends_at",
     }),
 }
 

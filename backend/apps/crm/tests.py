@@ -1,17 +1,19 @@
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from io import BytesIO
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
+from django.utils import timezone
 from openpyxl import Workbook
 from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import AccessToken
 
 from apps.accounts.models import AdminAuditLog, AppOperationAuditLog, Department, Team, User
 
-from .models import Customer, OnlineOrder, business_today
+from .models import CrmAuthorization, Customer, OnlineOrder, business_today
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 
@@ -480,7 +482,7 @@ class ImportApiTests(CRMTestBase):
         duplicate = OnlineOrder.objects.get(order_number="ORD-DUP")
         self.assertEqual(duplicate.goods_info, "新商品")
         self.assertEqual(duplicate.order_amount, Decimal("20.00"))
-        self.assertEqual(duplicate.order_status, "正常")
+        self.assertEqual(duplicate.order_status, "完成")
         self.assertEqual(duplicate.customer.mall_username, "dup_user")
         self.assertEqual(OnlineOrder.objects.count(), 4)
 
@@ -642,20 +644,19 @@ class AppCrmTests(CRMTestBase):
         payload.update(overrides)
         return payload
 
-    def test_app_reads_are_open_to_business_accounts_and_closed_to_admin(self):
-        for user in (self.founder, self.employee):
-            with self.subTest(user=user.username):
-                self.auth(user)
-                list_response = self.client.get(self.customers_url)
-                self.assertEqual(list_response.status_code, 200, list_response.data)
-                self.assertEqual(list_response["Cache-Control"], "no-store")
-                self.assertEqual(list_response.data["data"]["count"], 1)
-                detail = self.client.get(f"{self.customers_url}{self.customer.pk}/")
-                self.assertEqual(detail.status_code, 200, detail.data)
-                self.assertEqual(detail.data["data"]["display_name"], "张三")
-                orders = self.client.get(f"{self.customers_url}{self.customer.pk}/orders/")
-                self.assertEqual(orders.status_code, 200, orders.data)
-                self.assertEqual(orders.data["data"]["results"][0]["order_number"], "ORD-001")
+    def test_app_reads_require_founder_or_crm_grant(self):
+        self.auth(self.founder)
+        list_response = self.client.get(self.customers_url)
+        self.assertEqual(list_response.status_code, 200, list_response.data)
+        self.assertEqual(list_response["Cache-Control"], "no-store")
+        self.assertEqual(list_response.data["data"]["count"], 1)
+        detail = self.client.get(f"{self.customers_url}{self.customer.pk}/")
+        self.assertEqual(detail.status_code, 200, detail.data)
+        self.assertEqual(detail.data["data"]["display_name"], "张三")
+
+        self.auth(self.employee)
+        self.assertEqual(self.client.get(self.customers_url).status_code, 403)
+        self.assertEqual(self.client.get(f"{self.customers_url}{self.customer.pk}/orders/").status_code, 403)
         self.auth(self.admin)
         self.assertEqual(self.client.get(self.customers_url).status_code, 403)
         self.assertEqual(self.client.get(
@@ -725,8 +726,296 @@ class AppCrmTests(CRMTestBase):
             "plain_other", real_name=None, member_expires_on=None,
             member_saved_amount=None, member_activity_count=None, member_unwon_count=None,
         )
-        self.auth(self.employee)
+        self.auth(self.founder)
         response = self.client.get(self.customers_url, {"keyword": "plain", "real_name": "unverified"})
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual([row["id"] for row in response.data["data"]["results"]], [other.pk])
         self.assertEqual(self.client.get(self.customers_url, {"membership": "bad"}).status_code, 400)
+
+
+class CrmAuthorizationApiTests(CRMTestBase):
+    customers_url = "/api/v1/app/crm/customers/"
+    access_url = "/api/v1/app/crm/access/"
+    grants_url = "/api/v1/app/crm/authorizations/"
+    staff_url = "/api/v1/app/crm/assignable-users/"
+
+    def setUp(self):
+        super().setUp()
+        self.customer = self.create_customer("scope-a", real_name="客户甲")
+        self.other_customer = self.create_customer("scope-b", real_name="客户乙")
+
+    def authorize_employee(self, scope="customer", **values):
+        self.auth(self.founder)
+        payload = {"employee_id": self.employee.pk, "scope": scope, **values}
+        response = self.client.post(self.grants_url, payload, format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+        return response.data["data"]
+
+    def scoped_payload(self, customer=None, **overrides):
+        now = timezone.now()
+        payload = {
+            "scope": "customer",
+            "customer_id": (customer or self.customer).pk,
+            "starts_at": (now - timedelta(minutes=2)).isoformat(),
+            "ends_at": (now + timedelta(days=1)).isoformat(),
+        }
+        payload.update(overrides)
+        return payload
+
+    def app_order_payload(self, order_number, **overrides):
+        payload = {
+            "order_number": order_number,
+            "goods_info": "线下活动服务",
+            "order_amount": "300.00",
+            "paid_amount": "300.00",
+            "order_status": "已完成",
+            "payment_status": "已支付",
+            "ordered_at": timezone.now().isoformat(),
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_founder_manages_global_grant_and_global_employee_can_manage_crm(self):
+        self.auth(self.founder)
+        founder_access = self.client.get(self.access_url)
+        self.assertEqual(founder_access.status_code, 200, founder_access.data)
+        self.assertTrue(founder_access.data["data"]["global_access"])
+
+        created = self.client.post(
+            self.grants_url,
+            {"employee_id": self.employee.pk, "scope": "global"},
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201, created.data)
+        grant_id = created.data["data"]["id"]
+        self.assertEqual(created.data["data"]["status"], "active")
+
+        self.auth(self.employee)
+        access = self.client.get(self.access_url)
+        self.assertEqual(access.status_code, 200, access.data)
+        self.assertTrue(access.data["data"]["has_access"])
+        self.assertTrue(access.data["data"]["global_access"])
+        self.assertEqual(self.client.get(self.customers_url).data["data"]["count"], 2)
+
+        created_customer = self.client.post(
+            self.customers_url,
+            {"manual_display_name": "新客户", "contact_phone": "13800000000"},
+            format="json",
+        )
+        self.assertEqual(created_customer.status_code, 201, created_customer.data)
+        order = self.client.post(
+            f"{self.customers_url}{self.customer.pk}/orders/",
+            self.app_order_payload("GLOBAL-ORDER"),
+            format="json",
+        )
+        self.assertEqual(order.status_code, 201, order.data)
+        self.assertEqual(order.data["data"]["created_by"]["id"], self.employee.pk)
+
+        self.auth(self.founder)
+        self.assertEqual(self.client.get(self.grants_url).data["data"]["count"], 1)
+        self.auth(self.employee)
+        self.assertEqual(self.client.get(self.grants_url).status_code, 403)
+        self.auth(self.founder)
+        revoked = self.client.delete(f"{self.grants_url}{grant_id}/")
+        self.assertEqual(revoked.status_code, 204)
+        self.auth(self.employee)
+        self.assertFalse(self.client.get(self.access_url).data["data"]["has_access"])
+        self.assertEqual(self.client.get(self.customers_url).status_code, 403)
+
+    def test_global_crm_staff_picker_lists_company_without_widening_task_assignment(self):
+        other_department = Department.objects.create(name="运营部")
+        other_team = Team.objects.create(name="活动组", department=other_department)
+        other_manager = self.business_user(
+            "other_manager", User.Role.DEPARTMENT_MANAGER, other_department, manager=self.founder,
+        )
+        other_leader = self.business_user(
+            "other_leader", User.Role.TEAM_LEADER, other_department, other_team, other_manager,
+        )
+        other_employee = self.business_user(
+            "other_employee", User.Role.EMPLOYEE, other_department, other_team, other_leader,
+        )
+        self.authorize_employee(scope="global")
+
+        self.auth(self.employee)
+        response = self.client.get(self.staff_url)
+        self.assertEqual(response.status_code, 200, response.data)
+        selected_ids = {row["id"] for row in response.data["data"]["results"]}
+        self.assertTrue({
+            self.founder.pk,
+            self.manager.pk,
+            self.leader.pk,
+            self.employee.pk,
+            other_manager.pk,
+            other_leader.pk,
+            other_employee.pk,
+        }.issubset(selected_ids))
+        searched = self.client.get(self.staff_url, {"keyword": "other_employee"})
+        self.assertEqual(
+            [row["id"] for row in searched.data["data"]["results"]],
+            [other_employee.pk],
+        )
+
+        # CRM authorization affects CRM pickers only. Task assignment remains role scoped.
+        task_staff = self.client.get("/api/v1/app/organization/assignable-users/")
+        self.assertEqual(task_staff.status_code, 200, task_staff.data)
+        task_ids = {row["id"] for row in task_staff.data["data"]["results"]}
+        self.assertNotIn(other_leader.pk, task_ids)
+        self.assertNotIn(other_employee.pk, task_ids)
+
+    def test_customer_scoped_crm_staff_picker_keeps_existing_assignment_scope(self):
+        self.authorize_employee(**self.scoped_payload())
+        self.auth(self.employee)
+        response = self.client.get(self.staff_url)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(
+            {row["id"] for row in response.data["data"]["results"]},
+            {self.employee.pk, self.founder.pk},
+        )
+
+    def test_customer_grant_scopes_reads_and_allows_only_own_record_writes(self):
+        self.authorize_employee(**self.scoped_payload())
+        self.auth(self.employee)
+
+        access = self.client.get(self.access_url)
+        self.assertEqual(access.status_code, 200, access.data)
+        self.assertTrue(access.data["data"]["has_access"])
+        self.assertFalse(access.data["data"]["global_access"])
+        self.assertEqual(access.data["data"]["customer_ids"], [self.customer.pk])
+        rows = self.client.get(self.customers_url).data["data"]["results"]
+        self.assertEqual([row["id"] for row in rows], [self.customer.pk])
+        self.assertEqual(self.client.get(f"{self.customers_url}{self.customer.pk}/").status_code, 200)
+        self.assertEqual(self.client.get(f"{self.customers_url}{self.other_customer.pk}/").status_code, 404)
+
+        self.assertEqual(self.client.post(
+            self.customers_url,
+            {"manual_display_name": "不允许新建"},
+            format="json",
+        ).status_code, 403)
+        customer_url = f"{self.customers_url}{self.customer.pk}/"
+        self.assertEqual(self.client.patch(customer_url, {"real_name": "改名"}, format="json").status_code, 403)
+        self.assertEqual(self.client.delete(customer_url).status_code, 403)
+        self.assertEqual(self.client.post(
+            f"{self.customers_url}{self.other_customer.pk}/orders/",
+            self.app_order_payload("OUT-OF-SCOPE"), format="json",
+        ).status_code, 404)
+
+        orders_url = f"{customer_url}orders/"
+        created_order = self.client.post(orders_url, self.app_order_payload("OWN-ORDER"), format="json")
+        self.assertEqual(created_order.status_code, 201, created_order.data)
+        order_id = created_order.data["data"]["id"]
+        self.assertEqual(created_order.data["data"]["created_by"]["id"], self.employee.pk)
+        self.assertEqual(self.client.patch(
+            f"/api/v1/app/crm/orders/{order_id}/", {"goods_info": "已更新"}, format="json",
+        ).status_code, 200)
+        other_order = self.create_order(self.customer, "NOT-OWNED")
+        self.assertEqual(self.client.patch(
+            f"/api/v1/app/crm/orders/{other_order.pk}/", {"goods_info": "越权更新"}, format="json",
+        ).status_code, 403)
+        self.assertEqual(self.client.delete(f"/api/v1/app/crm/orders/{other_order.pk}/").status_code, 403)
+
+        followups_url = f"{customer_url}follow-ups/"
+        followup_payload = {
+            "title": "客户反馈",
+            "followed_up_at": timezone.now().isoformat(),
+            "content": "客户认可本次活动安排。",
+            "association_note": "企业参访后回访",
+        }
+        created_followup = self.client.post(followups_url, followup_payload, format="json")
+        self.assertEqual(created_followup.status_code, 201, created_followup.data)
+        followup_id = created_followup.data["data"]["id"]
+        self.assertEqual(created_followup.data["data"]["followed_by"]["id"], self.employee.pk)
+        followup_url = f"{followups_url}{followup_id}/"
+        self.assertEqual(self.client.patch(followup_url, {"content": "本人更新"}, format="json").status_code, 200)
+
+        self.auth(self.founder)
+        other_followup = self.client.post(followups_url, {
+            **followup_payload, "title": "创始人记录",
+        }, format="json")
+        self.assertEqual(other_followup.status_code, 201, other_followup.data)
+        other_followup_url = f"{followups_url}{other_followup.data['data']['id']}/"
+        self.auth(self.employee)
+        self.assertEqual(self.client.patch(other_followup_url, {"content": "越权更新"}, format="json").status_code, 403)
+        self.assertEqual(self.client.delete(other_followup_url).status_code, 403)
+        self.assertEqual(self.client.delete(followup_url).status_code, 204)
+
+    def test_future_start_expiry_boundary_and_cleanup(self):
+        start = timezone.now() + timedelta(hours=1)
+        end = start + timedelta(hours=1)
+        self.authorize_employee(**self.scoped_payload(starts_at=start.isoformat(), ends_at=end.isoformat()))
+        self.auth(self.founder)
+        listing = self.client.get(self.grants_url)
+        self.assertEqual(listing.status_code, 200, listing.data)
+        row = listing.data["data"]["results"][0]
+        self.assertEqual(row["status"], "pending")
+
+        self.auth(self.employee)
+        self.assertFalse(self.client.get(self.access_url).data["data"]["has_access"])
+        self.assertEqual(self.client.get(self.customers_url).status_code, 403)
+
+        with patch("apps.crm.authorization.timezone.now", return_value=start):
+            access_at_start = self.client.get(self.access_url)
+            customer_list_at_start = self.client.get(self.customers_url)
+        self.assertTrue(access_at_start.data["data"]["has_access"])
+        self.assertEqual(customer_list_at_start.status_code, 200, customer_list_at_start.data)
+
+        with patch("apps.crm.authorization.timezone.now", return_value=end):
+            access_at_end = self.client.get(self.access_url)
+        self.assertFalse(access_at_end.data["data"]["has_access"])
+        self.assertFalse(CrmAuthorization.objects.filter(employee=self.employee).exists())
+
+    def test_single_customer_overlap_and_global_duplicate_are_rejected(self):
+        first_start = timezone.now() + timedelta(hours=1)
+        first_end = first_start + timedelta(hours=3)
+        self.authorize_employee(**self.scoped_payload(
+            starts_at=first_start.isoformat(), ends_at=first_end.isoformat(),
+        ))
+        self.auth(self.founder)
+        overlapping = self.client.post(
+            self.grants_url,
+            {"employee_id": self.employee.pk, **self.scoped_payload(
+                starts_at=(first_end - timedelta(hours=1)).isoformat(),
+                ends_at=(first_end + timedelta(hours=1)).isoformat(),
+            )},
+            format="json",
+        )
+        self.assertEqual(overlapping.status_code, 409, overlapping.data)
+        self.assertEqual(self.client.post(
+            self.grants_url, {"employee_id": self.employee.pk, "scope": "global"}, format="json",
+        ).status_code, 201)
+        duplicate_global = self.client.post(
+            self.grants_url, {"employee_id": self.employee.pk, "scope": "global"}, format="json",
+        )
+        self.assertEqual(duplicate_global.status_code, 409, duplicate_global.data)
+
+    def test_grant_validation_and_non_founder_cannot_manage_grants(self):
+        self.auth(self.employee)
+        self.assertEqual(self.client.get(self.grants_url).status_code, 403)
+        self.assertEqual(self.client.post(
+            self.grants_url, {"employee_id": self.employee.pk, "scope": "global"}, format="json",
+        ).status_code, 403)
+        self.auth(self.founder)
+        invalid_bodies = (
+            {"employee_id": self.employee.pk, "scope": "global", "customer_id": self.customer.pk},
+            {"employee_id": self.employee.pk, "scope": "customer", "customer_id": self.customer.pk},
+            {"employee_id": self.employee.pk, **self.scoped_payload(
+                starts_at=timezone.now().isoformat(), ends_at=(timezone.now() - timedelta(minutes=1)).isoformat(),
+            )},
+        )
+        for body in invalid_bodies:
+            with self.subTest(body=body):
+                self.assertEqual(self.client.post(self.grants_url, body, format="json").status_code, 400)
+
+    def test_revoking_customer_grant_immediately_removes_access(self):
+        grant = self.authorize_employee(**self.scoped_payload())
+        self.auth(self.employee)
+        self.assertTrue(self.client.get(self.access_url).data["data"]["has_access"])
+        self.auth(self.founder)
+        revoked = self.client.delete(f"{self.grants_url}{grant['id']}/")
+        self.assertEqual(revoked.status_code, 204)
+        self.assertTrue(AppOperationAuditLog.objects.filter(
+            actor=self.founder, module=AppOperationAuditLog.Module.CRM,
+            action="revoke", object_type="crm_authorization", object_id=str(grant["id"]),
+        ).exists())
+        self.auth(self.employee)
+        self.assertFalse(self.client.get(self.access_url).data["data"]["has_access"])
+        self.assertEqual(self.client.get(self.customers_url).status_code, 403)

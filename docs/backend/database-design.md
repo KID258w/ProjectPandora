@@ -662,7 +662,7 @@ Issue #29 的后端实现直接查询现有 `tasks_task`、`tasks_taskchangehist
 
 先冻结 `User` 与组织归属模型，再建立任务、审批、进展、提交、变更历史和通知记录；日志模块完成后，首页面板复用任务、日志和公司事项的权威数据。需求 09 的每日事项使用独立用户归属表，不复用旧个人重点关系，也不写审计；旧个人重点数据及接口在兼容期保留，清理前另行评估。需求 10 的员工合同档案依赖员工账号和私有 COS 附件能力，只面向 Web 管理端；AI、附件和完整历史月视图可按各自需求确认结果后再补。
 
-## CRM 客户、订单、线下业务与跟进记录（OpenSpec `crm-manual-customers-followups`）
+## CRM 客户、订单、线下业务与跟进记录（OpenSpec `crm-manual-customers-followups`、`crm-authorization`）
 
 CRM 客户是 CRM 内部客户档案，不是 Pandora 的 `accounts_user` 员工账号。`apps.crm` 现已区分商城 Excel 与 App 手工客户/订单来源，并保存客户跟进记录；下述结构对应当前实现。
 
@@ -713,9 +713,10 @@ crm_customer 1 ─── * crm_customer_followup * ─── 1 accounts_user（�
 | `ordered_at` | 带时区时间，非空 | 下单时间 |
 | `recipient_name`, `recipient_phone`, `shipping_address` | 可空字符串/文本 | 收货人、收件手机号和收货地址；手机号可用于客户搜索 |
 | `courier_company`, `tracking_number` | 可空字符串 | 快递公司及快递单号 |
+| `created_by_id` | `accounts_user` 外键，可空，`PROTECT` | App 手工创建订单的员工；Excel 导入订单和无法追溯创建者的历史订单为空 |
 | `created_at`, `updated_at` | 时间 | 创建及最近更新 |
 
-从 Excel 导入和 App 手工录入共享订单表并记录来源。订单按客户外键级联删除。订单编号全局唯一；若 Excel 行与已有 App 手工订单撞号，该导入行作为行级冲突返回并跳过，已有订单及客户归属不变。同一 Excel 文件内重复规则和状态原文存储规则继续适用。历史 App 手工订单由迁移根据 CRM 订单创建审计记录回填来源；未匹配到 App 创建审计记录的存量订单沿用 `mall_import` 默认值。
+从 Excel 导入和 App 手工录入共享订单表并记录来源。订单按客户外键级联删除。订单编号全局唯一；若 Excel 行与已有 App 手工订单撞号，该导入行作为行级冲突返回并跳过，已有订单及客户归属不变。同一 Excel 文件内重复规则和状态原文存储规则继续适用。历史 App 手工订单由迁移根据 CRM 订单创建审计记录回填来源及可确认的 `created_by_id`；无法匹配创建审计的历史订单创建者留空。
 
 ### `crm_offline_business`（已实现）
 
@@ -728,9 +729,10 @@ crm_customer 1 ─── * crm_customer_followup * ─── 1 accounts_user（�
 | `occurred_at` | 带时区时间，非空 | 活动发生时间 |
 | `primary_responsible_id` | `accounts_user` 外键，`PROTECT` | 一名主要负责人；必须为有效业务员工 |
 | `description` | 文本，可空 | 共用业务说明 |
+| `created_by_id` | `accounts_user` 外键，可空，`PROTECT` | 创建该线下业务的 App 员工；无法追溯创建者的历史业务为空 |
 | `created_at`, `updated_at` | 时间 | 创建及最近更新 |
 
-不保存活动“收款状态”，不按业务类型新增专属字段。`customer_profile` 来源业务始终固定关联创建时的客户；`business_list` 来源业务可在编辑时增删关联客户。负责人和参与者仅关联线下业务，不关联商城订单或客户主档。
+不保存活动“收款状态”，不按业务类型新增专属字段。`customer_profile` 来源业务始终固定关联创建时的客户；`business_list` 来源业务可由全局 CRM 权限在编辑时增删关联客户。App 创建时写入当前员工 `created_by_id`；迁移可依据明确的 `offline_business` 创建审计回填可确认的历史创建者，其余留空。负责人和参与者仅关联线下业务，不关联商城订单或客户主档。
 
 ### `crm_offline_business_customer`（已实现）
 
@@ -764,7 +766,21 @@ crm_customer 1 ─── * crm_customer_followup * ─── 1 accounts_user（�
 | `created_at` | 时间 | 系统记录创建时间 |
 | `updated_at` | 时间 | 最近编辑时间；编辑记录时更新，不改变 `created_by_id` |
 
-创始人可编辑标题、跟进时间、正文和关联说明，创建员工不可更改；创始人可永久删除单条跟进记录。App 删除前要求二次确认。列表按跟进时间倒序并以 ID 稳定排序；`customer_id`、`followed_up_at` 建立查询索引。
+跟进记录由服务端从认证 App 账号设置 `created_by_id`，客户端不可指定或改写。创始人及获全局 CRM 权限的员工可编辑或永久删除任意跟进记录；单客户授权员工只能编辑或删除本人创建且属于当前授权客户的记录。App 删除前要求二次确认。列表按跟进时间倒序并以 ID 稳定排序；`customer_id`、`followed_up_at` 建立查询索引。
+
+### `crm_authorization`（已实现：OpenSpec `crm-authorization`）
+
+| 字段 | 类型 / 约束 | 说明 |
+|---|---|---|
+| `id` | `BIGINT` 主键 | CRM 授权记录 ID |
+| `employee_id` | `accounts_user` 外键，`PROTECT` | 被授权的员工 |
+| `scope` | 枚举，非空 | `global`（全部 CRM）或 `customer`（一个客户） |
+| `customer_id` | CRM 客户外键，可空，`CASCADE` | 单客户授权目标；全局授权为空 |
+| `starts_at`, `ends_at` | 带时区时间，可空 | 全局授权为空；单客户授权必填，按 `Asia/Shanghai` `[starts_at, ends_at)` 生效 |
+| `granted_by_id` | `accounts_user` 外键，`PROTECT` | 执行授权的创始人；只由服务端设置 |
+| `created_at` | 时间 | 授权创建时间 |
+
+数据库约束要求：全局授权不得带客户和生效/结束时间；单客户授权必须指向一个客户且 `ends_at > starts_at`。同一员工最多有一条全局授权。服务端拒绝同员工同客户的重叠授权时间段。每次请求都按当前时间校验有效期；到期后立即拒绝访问，并在用户 CRM 请求时删除过期授权；可另行定期运行 `python manage.py cleanup_crm_authorizations` 清理未活跃员工的过期行。创始人授权列表包含尚未到期的全局、有效及未来授权，并标记未来授权为待生效。创始人手动撤销时立即删除授权记录。全局授权没有结束时间，直到创始人撤销。该表不是通用角色/权限系统，不影响 CRM 以外模块。
 
 ### 索引与删除行为
 
@@ -774,6 +790,7 @@ crm_customer 1 ─── * crm_customer_followup * ─── 1 accounts_user（�
 - `crm_offline_business.occurred_at`、`business_type`、`primary_responsible_id` 建立列表筛选索引。
 - `crm_offline_business_customer` 分别索引 `customer_id`、`business_id`，并保持业务/客户组合唯一。
 - `crm_customer_followup` 为 `customer_id`、`followed_up_at` 建立组合查询索引。
+- `crm_authorization` 为 `(employee_id, scope)`、`(employee_id, customer_id)`、`ends_at` 建立索引；`crm_online_order.created_by_id` 与 `crm_offline_business.created_by_id` 建立用于创建者校验的索引。
 - 删除客户对 `mall_import` 和 `app_manual` 档案采用相同的事务物理删除规则：删除客户、全部来源的线上订单、跟进记录和逐客户线下业务关系。线下业务模块在同一事务内锁定相关业务并清理已无客户关联的业务；仍有其他客户关系的共享业务保留。Web 管理端和 App 危险区都必须在执行前明确提示级联影响。
 - 删除整条线下业务使用事务删除业务、全部客户明细及参与关系。删除确认展示受影响客户数。
 - 不新增 CRM 导入批次表；行错误在导入响应中即时返回。后续若需要导入历史审计或重新下载结果，再另行扩展。
@@ -786,5 +803,8 @@ crm_customer 1 ─── * crm_customer_followup * ─── 1 accounts_user（�
 - 新线下业务及所有客户明细应在同一事务中创建；客户来源、实名和会员有效期不作为关联门槛。
 - 新增客户档案时标记 `source=app_manual`；商城 Excel 首次导入建立的档案标记 `source=mall_import`。App 手工订单标记 `source=app_manual`，Web 只查询 `mall_import` 客户及订单。
 - 新建跟进记录时，客户 ID、跟进员工 ID 和记录正文在同一事务校验/保存；跟进员工从认证上下文取得。`association_note` 不解析为线下业务 ID。
-- Web 接口使用当前管理员账号和授权规则；App 查询面向所有认证业务账号，App 写入要求创始人角色。CRM 客户 ID 与员工 `User.id` 使用不同实体及外键，避免把客户误当作系统账号。
+- Web 接口使用当前管理员账号和授权规则，不受 App CRM 授权变化影响。App 创始人始终拥有全局 CRM 权限；其他员工需有永久全局授权或在有效期内的单客户授权。全局授权员工可执行全 CRM CRUD；单客户授权按目标客户限制查询和创建，并要求订单、业务、跟进记录的 `created_by_id` 等于当前员工才可编辑/删除。单客户员工无法编辑或删除客户档案，也不能创建或维护多客户业务；共享业务响应不得返回其无权查看的其他客户身份和明细。无有效授权时 App CRM 请求返回 `403`，客户范围外资源按不可见资源处理。
+- App 手工创建的线上订单与线下业务在创建时写入当前认证员工的 `created_by_id`；Excel 导入订单、旧订单和旧业务在无法可靠还原创建人时留空。空创建者记录对单客户权限员工只读；创始人和全局授权员工仍可维护。客户档案删除只允许创始人和全局授权员工。
+- CRM 授权管理 API 仅创始人可用。全局授权永久有效，单客户授权需要员工、客户、开始时间和结束时间；结束时间到达后立即失效并在 CRM 请求时删除，另提供管理命令供定期清理。撤销全局或单客户授权立即停止依赖该授权的访问；即使记录创建者仍相同，授权失效后也不能继续基于已失效授权编辑或删除记录。
+- CRM 客户 ID 与员工 `User.id` 使用不同实体及外键，避免把客户误当作系统账号。
 - CRM 不引入新的审计留存策略。Web 管理操作与 App 操作按现有适用审计机制处理。线下业务写入和审计同事务提交，App 审计记录操作、业务 ID 和字段名。客户手机号、地址、完整导入行及客户明细内容不写入线下业务操作审计。

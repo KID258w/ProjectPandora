@@ -9,11 +9,13 @@ from django.db.models.functions import Coalesce, Lower, NullIf
 from django.utils import timezone
 from rest_framework.exceptions import APIException, NotFound, ValidationError
 
+from apps.accounts.authentication import has_complete_supervisor_chain
 from apps.accounts.app_audit import record_app_operation
 from apps.accounts.audit import record_audit
-from apps.accounts.models import AdminAuditLog, AppOperationAuditLog
+from apps.accounts.models import AdminAuditLog, AppOperationAuditLog, User
 
-from .models import Customer, CustomerFollowUp, OnlineOrder
+from .authorization import cleanup_expired_authorizations
+from .models import CrmAuthorization, Customer, CustomerFollowUp, OnlineOrder
 from .statuses import NORMAL_ORDER_STATUS_VALUES, PAYMENT_STATUS_FILTER_GROUPS
 
 BUSINESS_ZONE = ZoneInfo("Asia/Shanghai")
@@ -52,6 +54,10 @@ def order_data(order):
     return {
         "id": order.pk,
         "customer_id": order.customer_id,
+        "created_by": (
+            {"id": order.created_by_id, "display_name": order.created_by.display_name or order.created_by.username}
+            if order.created_by_id else None
+        ),
         "source": order.source,
         "order_number": order.order_number,
         "recipient_name": order.recipient_name,
@@ -69,6 +75,123 @@ def order_data(order):
         "created_at": order.created_at,
         "updated_at": order.updated_at,
     }
+
+
+def authorization_data(grant, *, now=None):
+    now = now or timezone.now()
+    return {
+        "id": grant.pk,
+        "employee_id": grant.employee_id,
+        "employee_name": grant.employee.display_name or grant.employee.username,
+        "scope": grant.scope,
+        "customer_id": grant.customer_id,
+        "customer_name": grant.customer.display_name if grant.customer_id else None,
+        "starts_at": grant.starts_at,
+        "ends_at": grant.ends_at,
+        "status": "pending" if grant.starts_at and grant.starts_at > now else "active",
+        "created_at": grant.created_at,
+    }
+
+
+def active_crm_access_data(user):
+    from .authorization import active_customer_ids, has_global_access
+
+    cleanup_expired_authorizations(user_id=user.pk)
+    global_access = has_global_access(user)
+    customer_ids = [] if global_access else sorted(active_customer_ids(user))
+    return {
+        "has_access": global_access or bool(customer_ids),
+        "global_access": global_access,
+        "customer_ids": customer_ids,
+        "can_manage_authorizations": user.business_role == User.Role.FOUNDER,
+    }
+
+
+def list_crm_authorizations(*, now=None):
+    now = now or timezone.now()
+    cleanup_expired_authorizations(now=now)
+    return CrmAuthorization.objects.filter(
+        Q(scope=CrmAuthorization.Scope.GLOBAL) | Q(ends_at__gt=now),
+    ).select_related("employee", "customer")
+
+
+def create_crm_authorization(*, actor, values):
+    employee = User.objects.filter(
+        pk=values["employee_id"], is_active=True, account_type=User.AccountType.BUSINESS,
+    ).exclude(business_role=User.Role.FOUNDER).first()
+    if employee is None or not has_complete_supervisor_chain(employee):
+        raise ValidationError({"employee_id": "请选择组织链完整的启用业务员工，不能授权给创始人。"})
+    scope = values["scope"]
+    customer = None
+    if scope == CrmAuthorization.Scope.CUSTOMER:
+        customer = Customer.objects.filter(pk=values["customer_id"]).first()
+        if customer is None:
+            raise ValidationError({"customer_id": "客户不存在。"})
+
+    with transaction.atomic():
+        employee = User.objects.select_for_update().get(pk=employee.pk)
+        cleanup_expired_authorizations(user_id=employee.pk)
+        if scope == CrmAuthorization.Scope.GLOBAL:
+            if CrmAuthorization.objects.filter(
+                employee=employee, scope=CrmAuthorization.Scope.GLOBAL,
+            ).exists():
+                raise Conflict({"employee_id": "该员工已经拥有全局客户权限。"})
+            grant = CrmAuthorization.objects.create(
+                employee=employee, scope=scope, granted_by=actor,
+            )
+        else:
+            starts_at = values["starts_at"]
+            ends_at = values["ends_at"]
+            overlap = CrmAuthorization.objects.filter(
+                employee=employee,
+                scope=CrmAuthorization.Scope.CUSTOMER,
+                customer=customer,
+                starts_at__lt=ends_at,
+                ends_at__gt=starts_at,
+            ).exists()
+            if overlap:
+                raise Conflict({"customer_id": "该员工在重叠时间段内已有此客户权限。"})
+            grant = CrmAuthorization.objects.create(
+                employee=employee, scope=scope, customer=customer,
+                starts_at=starts_at, ends_at=ends_at, granted_by=actor,
+            )
+        record_app_operation(
+            actor=actor, module=AppOperationAuditLog.Module.CRM, action="grant",
+            object_type="crm_authorization", object_id=grant.pk,
+            object_label=f"客户权限 #{grant.pk}", before={},
+            after={
+                "employee_id": employee.pk,
+                "scope": scope,
+                "customer_id": customer.pk if customer else None,
+                "starts_at": grant.starts_at,
+                "ends_at": grant.ends_at,
+            },
+            changed_fields=["employee_id", "scope", "customer_id", "starts_at", "ends_at"],
+        )
+    return CrmAuthorization.objects.select_related("employee", "customer").get(pk=grant.pk)
+
+
+def revoke_crm_authorization(*, actor, authorization_id):
+    with transaction.atomic():
+        grant = CrmAuthorization.objects.select_for_update().filter(pk=authorization_id).first()
+        if grant is None:
+            raise NotFound("客户授权不存在。")
+        grant_id = grant.pk
+        record_app_operation(
+            actor=actor, module=AppOperationAuditLog.Module.CRM, action="revoke",
+            object_type="crm_authorization", object_id=grant_id,
+            object_label=f"客户权限 #{grant_id}",
+            before={
+                "employee_id": grant.employee_id,
+                "scope": grant.scope,
+                "customer_id": grant.customer_id,
+                "starts_at": grant.starts_at,
+                "ends_at": grant.ends_at,
+            }, after={},
+            changed_fields=["revoked"],
+        )
+        grant.delete()
+    return grant_id
 
 
 # ---- 审计快照：不保存手机号、收货地址、物流与完整导入行 ----
@@ -287,7 +410,7 @@ def require_customer(customer_id, *, lock=False, source=None):
 
 
 def require_order(order_id, *, lock=False, source=None):
-    queryset = OnlineOrder.objects.select_related("customer").filter(pk=order_id)
+    queryset = OnlineOrder.objects.select_related("customer", "created_by").filter(pk=order_id)
     if source is not None:
         queryset = queryset.filter(source=source)
     if lock:
@@ -511,7 +634,7 @@ def create_app_order(customer, values, actor):
             if OnlineOrder.objects.filter(order_number=values["order_number"]).exists():
                 raise Conflict(conflict_detail)
             order = OnlineOrder.objects.create(
-                customer=customer, source=OnlineOrder.Source.APP_MANUAL, **values,
+                customer=customer, source=OnlineOrder.Source.APP_MANUAL, created_by=actor, **values,
             )
             record_app_operation(
                 actor=actor, module=AppOperationAuditLog.Module.CRM, action="create",

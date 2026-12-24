@@ -6,6 +6,7 @@ import com.google.gson.JsonObject
 import com.projectpandora.app.core.network.BusinessApi
 import com.projectpandora.app.core.network.all
 import com.projectpandora.app.core.network.array
+import com.projectpandora.app.core.network.bool
 import com.projectpandora.app.core.network.businessMessage
 import com.projectpandora.app.core.network.data
 import com.projectpandora.app.core.network.ids
@@ -38,6 +39,27 @@ internal data class Customer(
 }
 
 internal data class Page<T>(val items: List<T>, val hasNext: Boolean)
+internal data class CrmAccess(
+    val hasAccess: Boolean = false,
+    val globalAccess: Boolean = false,
+    val customerIds: Set<Long> = emptySet(),
+    val currentUserId: Long? = null,
+) {
+    fun canViewCustomer(id: Long) = globalAccess || id in customerIds
+    fun canEditRecord(createdById: Long?) = globalAccess || (createdById != null && createdById == currentUserId)
+
+    companion object {
+        fun founder(userId: Long?) = CrmAccess(true, true, emptySet(), userId)
+        fun none(userId: Long?) = CrmAccess(currentUserId = userId)
+        fun from(row: JsonObject, userId: Long?) = CrmAccess(
+            hasAccess = row.bool("has_access"),
+            globalAccess = row.bool("global_access"),
+            customerIds = row.get("customer_ids")?.takeIf { it.isJsonArray }?.asJsonArray
+                ?.mapNotNull { it.runCatching { asLong }.getOrNull() }?.toSet().orEmpty(),
+            currentUserId = userId,
+        )
+    }
+}
 internal enum class EditScope { WHOLE, LINK, NONE }
 internal fun editScope(canWrite: Boolean, profileId: Long?, customerIds: List<Long>): EditScope = when {
     !canWrite -> EditScope.NONE
@@ -136,8 +158,8 @@ internal fun orderRequest(
 }
 
 internal fun Throwable.crmMessage(): String = when ((this as? HttpException)?.code()) {
-    403 -> "当前账号没有 CRM 写入权限，请确认创始人权限后重试。"
-    404 -> "记录不存在，或服务器尚未上线此 CRM 接口。"
+    403 -> "当前账号没有执行此操作的 CRM 权限，或记录不是本人创建。"
+    404 -> "记录不存在，或当前客户授权范围不可见。"
     409 -> "记录冲突。如果是订单录入，请检查该订单编号是否已存在。"
     else -> businessMessage()
 }
@@ -280,7 +302,24 @@ internal class CrmRepository(
     suspend fun businesses(n: Int, customerId: Long? = null) =
         page((customerId?.let(::customer) ?: "") + "offline-businesses/", n)
     suspend fun getBusiness(id: Long) = api.get(root + business(id)).data()
-    suspend fun people() = api.all("api/v1/app/organization/assignable-users/")
+    suspend fun people() = api.all(root + "assignable-users/")
+    suspend fun grants(n: Int) = page("authorizations/", n)
+    suspend fun grantCustomers(n: Int, keyword: String) = page(
+        "customers/", n, mapOf("keyword" to keyword.trim()),
+    )
+    suspend fun createGrant(body: JsonObject) = api.post(root + "authorizations/", body).data()
+    suspend fun revokeGrant(id: Long) {
+        deleteAndConfirmRemoved(root + "authorizations/$id/") {
+            var pageNumber = 1
+            while (pageNumber <= 100) {
+                val page = grants(pageNumber)
+                if (page.items.none { it.long("id") == id }) return@deleteAndConfirmRemoved true
+                if (!page.hasNext) return@deleteAndConfirmRemoved false
+                pageNumber++
+            }
+            false
+        }
+    }
     suspend fun organizationTree() = api.get("api/v1/app/organization/tree/").data()
     suspend fun createOrder(id: Long, body: JsonObject) { api.post(root + customer(id) + "orders/", body) }
     suspend fun saveOrder(id: Long, body: JsonObject) {

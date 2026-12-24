@@ -30,14 +30,22 @@ import java.util.Calendar
 import java.util.Locale
 
 @Composable
-fun CrmScreen(api: BusinessApi, deleteApi: CrmDeleteApi, canWrite: Boolean, onBack: () -> Unit) =
-    CrmScreen(remember(api, deleteApi) { CrmRepository(api, deleteApi::deleteOrThrow) }, canWrite, onBack)
+internal fun CrmScreen(api: BusinessApi, deleteApi: CrmDeleteApi, access: CrmAccess, onBack: () -> Unit) =
+    CrmScreen(remember(api, deleteApi) { CrmRepository(api, deleteApi::deleteOrThrow) }, access, onBack)
 
 @Composable
-internal fun CrmScreen(repo: CrmRepository, canWrite: Boolean, onBack: () -> Unit) {
-    if (!canWrite) {
+internal fun CrmScreen(api: BusinessApi, deleteApi: CrmDeleteApi, canWrite: Boolean, onBack: () -> Unit) =
+    CrmScreen(
+        remember(api, deleteApi) { CrmRepository(api, deleteApi::deleteOrThrow) },
+        if (canWrite) CrmAccess.founder(null) else CrmAccess.none(null),
+        onBack,
+    )
+
+@Composable
+internal fun CrmScreen(repo: CrmRepository, access: CrmAccess, onBack: () -> Unit) {
+    if (!access.hasAccess) {
         CrmLayout("无权访问客户与业务", onBack) {
-            CrmProblem("客户与业务查询和维护仅限启用的创始人账号。", onBack)
+            CrmProblem("当前账号没有有效的客户信息授权。", onBack)
         }
         return
     }
@@ -60,30 +68,31 @@ internal fun CrmScreen(repo: CrmRepository, canWrite: Boolean, onBack: () -> Uni
     val second = args.getOrNull(2)?.toLongOrNull()
     holder.SaveableStateProvider(route) {
         when (args.first()) {
-            "index" -> CrmIndex(repo, canWrite, ::pop, { open("customer/$it") }, { open("business/$it") },
+            "index" -> CrmIndex(repo, access, ::pop, { open("customer/$it") }, { open("business/$it") },
                 { open("offline") }, { open("customer-new") }, customerRefreshKey, businessRefreshKey)
-            "customer" -> if (first != null) CustomerProfile(repo, first, canWrite, ::pop,
+            "customer" -> if (first != null) CustomerProfile(repo, first, access, ::pop,
                 { open("business/$it/$first") }, { open("order/$first") }, { open("offline/-1/$first") },
                 { open("order/$first/$it") }, { open("customer-edit/$first") },
                 { customerRefreshKey++; businessRefreshKey++; pop() }, orderRefreshKey, customerRefreshKey, businessRefreshKey)
-            "customer-new" -> if (canWrite) CustomerProfileForm(repo, null, ::pop) {
+            "customer-new" -> if (access.globalAccess) CustomerProfileForm(repo, null, ::pop) {
                 customerRefreshKey++
                 pop()
             }
-            "customer-edit" -> if (canWrite && first != null) CustomerProfileForm(repo, first, ::pop) {
+            "customer-edit" -> if (access.globalAccess && first != null) CustomerProfileForm(repo, first, ::pop) {
                 customerRefreshKey++
                 pop()
             }
-            "business" -> if (first != null) BusinessProfile(repo, first, second, canWrite, businessRefreshKey, ::pop, {
+            "business" -> if (first != null) BusinessProfile(repo, first, second, access, businessRefreshKey, ::pop, {
                 open("offline/$first/${second ?: -1}")
             }, { open("link/$first/$second") }, onDeleted = { businessRefreshKey++; pop() })
-            "order" -> if (canWrite && first != null) OnlineOrderForm(repo, first, second, ::pop) {
+            "order" -> if (first != null && access.canViewCustomer(first)) OnlineOrderForm(repo, first, second, ::pop) {
                 orderRefreshKey++
                 pop()
             }
-            "offline" -> if (canWrite) OfflineForm(repo, first?.takeIf { it > 0 }, second?.takeIf { it > 0 },
+            "offline" -> if (access.hasAccess) OfflineForm(repo, first?.takeIf { it > 0 }, second?.takeIf { it > 0 },
+                customerScoped = !access.globalAccess,
                 back = ::pop, onSaved = { businessRefreshKey++; pop() })
-            "link" -> if (canWrite && first != null && second != null) LinkForm(repo, first, second, ::pop) {
+            "link" -> if (access.globalAccess && first != null && second != null) LinkForm(repo, first, second, ::pop) {
                 businessRefreshKey++
                 pop()
             }
@@ -240,7 +249,7 @@ private val memberships = linkedMapOf("" to "全部", "member" to "会员", "non
 private val realNames = linkedMapOf("" to "全部", "verified" to "已实名/已登记姓名", "unverified" to "未实名")
 
 @Composable
-private fun CrmIndex(repo: CrmRepository, canWrite: Boolean, back: () -> Unit,
+private fun CrmIndex(repo: CrmRepository, access: CrmAccess, back: () -> Unit,
                      customer: (Long) -> Unit, business: (Long) -> Unit, create: () -> Unit,
                      createCustomer: () -> Unit, customerRefreshKey: Int, businessRefreshKey: Int) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -248,8 +257,8 @@ private fun CrmIndex(repo: CrmRepository, canWrite: Boolean, back: () -> Unit,
     var membership by rememberSaveable { mutableStateOf("") }
     var realName by rememberSaveable { mutableStateOf("") }
     CrmLayout("客户与业务", back, actions = {
-        if (canWrite && tab == 0) CrmPrimary("新建客户", createCustomer, Modifier.testTag("crm-new-customer"))
-        if (canWrite && tab == 1) CrmPrimary("＋ 录入业务", create, Modifier.testTag("crm-new-business"))
+        if (access.globalAccess && tab == 0) CrmPrimary("新建客户", createCustomer, Modifier.testTag("crm-new-customer"))
+        if (access.globalAccess && tab == 1) CrmPrimary("＋ 录入业务", create, Modifier.testTag("crm-new-business"))
     }) {
         SecondaryTabRow(selectedTabIndex = tab) {
             Tab(selected = tab == 0, onClick = { tab = 0 }, text = { CrmText("客户", type = CrmType.Action) })
