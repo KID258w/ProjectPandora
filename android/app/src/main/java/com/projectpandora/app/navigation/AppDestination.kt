@@ -9,5 +9,6 @@ enum class MainTab(val route: String, val label: String) {
 }
 
 object AppRoute {
+    const val CRM = "crm"
     const val TASK_CENTER = "task-center"
 }

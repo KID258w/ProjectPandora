@@ -22,7 +22,7 @@ ALLOWED_VALUE_FIELDS = {
     Module.PROFILE: frozenset({"display_name", "username"}),
     Module.TASKS: frozenset({
         "title", "description", "required_materials", "association_note",
-        "estimated_start_at", "due_at", "assignee_id", "secondary_assignee_ids", "tag_ids",
+        "estimated_start_at", "due_at", "assignee_id", "assignee_ids", "secondary_assignee_ids", "tag_ids",
         "attachment_ids",
         "approval_status", "completion_status", "lifecycle_status", "decision",
         "approval_round", "cancellation_reason", "content", "comment",
@@ -33,6 +33,12 @@ ALLOWED_VALUE_FIELDS = {
         "reply_to_id", "reply_to_author_name", "is_deleted", "deleted_at",
     }),
     Module.TAGS: frozenset({"name", "color", "is_active"}),
+    # CRM 只保存对账所需字段；收件人、手机号、地址与物流信息永不进入审计值。
+    Module.CRM: frozenset({
+        "customer_id", "order_number", "goods_info", "order_amount", "paid_amount",
+        "order_status", "payment_status", "ordered_at",
+        "employee_id", "scope", "starts_at", "ends_at",
+    }),
 }
 
 # 任何情况下都不写入的值字段：命中这些关键字的字段只保留字段名。
@@ -105,6 +111,8 @@ def _sanitized_values(values, module):
             value = tag_name_snapshots(value)
         elif key == "assignee_id":
             value = user_reference_snapshot(value)
+        elif key == "assignee_ids":
+            value = [user_reference_snapshot(item) for item in value or []]
         cleaned[key] = _json_safe(value)
     return cleaned or None
 

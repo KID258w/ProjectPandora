@@ -2,7 +2,7 @@ from drf_spectacular.utils import extend_schema
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.response import Response
 
-from apps.core.api import AdministratorAPIView, BusinessAPIView
+from apps.core.api import AdministratorAPIView, BusinessAPIView, NoStoreMixin
 from apps.tasks.models import Task, TaskSubmission
 from apps.tasks.services import require_creator, require_executable, visible_task
 
@@ -13,9 +13,12 @@ from .models import (
     TaskSubmissionAttachmentLink,
 )
 from .serializers import (
+    ADMIN_UPLOAD_PURPOSES,
+    APP_UPLOAD_PURPOSES,
+    AdminUploadIntentInputSerializer,
+    AppUploadIntentInputSerializer,
     AttachmentDownloadSerializer,
     UploadCompleteSerializer,
-    UploadIntentInputSerializer,
     UploadIntentSerializer,
 )
 from .services import confirm_upload, issue_download_url, issue_upload_intent
@@ -55,14 +58,10 @@ def _validate_submission_upload(request, task_id):
 
 
 def _create_upload_intent(request, *, admin):
-    values = _validated(UploadIntentInputSerializer, request.data)
+    serializer = AdminUploadIntentInputSerializer if admin else AppUploadIntentInputSerializer
+    values = _validated(serializer, request.data)
     purpose = values["purpose"]
-    if admin:
-        if purpose != BusinessAttachment.Purpose.COMPANY_ITEM:
-            raise ValidationError({"purpose": "Web 管理端只能上传公司事件附件。"})
-    elif purpose == BusinessAttachment.Purpose.COMPANY_ITEM:
-        raise ValidationError({"purpose": "App 不能上传公司事件附件。"})
-    elif purpose == BusinessAttachment.Purpose.TASK_DEFINITION:
+    if purpose == BusinessAttachment.Purpose.TASK_DEFINITION:
         _validate_task_definition_upload(request, values.get("task_id"))
     elif purpose == BusinessAttachment.Purpose.TASK_SUBMISSION:
         _validate_submission_upload(request, values.get("task_id"))
@@ -76,13 +75,13 @@ def _create_upload_intent(request, *, admin):
     return Response(result, status=201)
 
 
-class AdminUploadIntentView(AdministratorAPIView):
+class AdminUploadIntentView(NoStoreMixin, AdministratorAPIView):
     serializer_class = UploadIntentSerializer
 
     @extend_schema(
-        tags=["业务附件"], summary="签发公司事件附件上传地址",
-        description="仅管理员可上传公司事件文件。返回的 PUT 地址仅针对单个对象和指定 Content-Type，有效期 15 分钟。",
-        request=UploadIntentInputSerializer, responses={201: UploadIntentSerializer},
+        tags=["业务附件"], summary="签发公司事件或员工合同附件上传地址",
+        description="Web 管理员可上传公司事件或员工合同文件。PUT 时须携带响应中的 headers。",
+        request=AdminUploadIntentInputSerializer, responses={201: UploadIntentSerializer, 503: None},
         operation_id="admin_attachment_upload_intent",
     )
     def post(self, request):
@@ -95,7 +94,7 @@ class AppUploadIntentView(BusinessAPIView):
     @extend_schema(
         tags=["业务附件"], summary="签发任务附件上传地址",
         description="仅可为本人可创建/编辑的任务或本人可提交成果的任务上传。返回的 PUT 地址仅针对单个对象和指定 Content-Type，有效期 15 分钟。",
-        request=UploadIntentInputSerializer, responses={201: UploadIntentSerializer},
+        request=AppUploadIntentInputSerializer, responses={201: UploadIntentSerializer},
         operation_id="app_attachment_upload_intent",
     )
     def post(self, request):
@@ -106,12 +105,13 @@ class AdminUploadCompleteView(AdministratorAPIView):
     serializer_class = UploadCompleteSerializer
 
     @extend_schema(
-        tags=["业务附件"], summary="确认公司事件附件上传",
-        description="后端使用 COS HEAD 核对对象大小与 Content-Type；校验成功后附件可关联到公司事件。",
-        request=None, responses=UploadCompleteSerializer, operation_id="admin_attachment_upload_complete",
+        tags=["业务附件"], summary="确认公司事件或员工合同附件上传",
+        description="后端使用 COS HEAD 核对上传对象大小和 Content-Type。校验成功后文件可关联到对应业务。",
+        request=None, responses={200: UploadCompleteSerializer, 404: None, 503: None},
+        operation_id="admin_attachment_upload_complete",
     )
     def post(self, request, pk):
-        result = confirm_upload(attachment_id=pk, actor=request.user)
+        result = confirm_upload(attachment_id=pk, actor=request.user, purposes=ADMIN_UPLOAD_PURPOSES)
         return Response(result)
 
 
@@ -124,7 +124,7 @@ class AppUploadCompleteView(BusinessAPIView):
         request=None, responses=UploadCompleteSerializer, operation_id="app_attachment_upload_complete",
     )
     def post(self, request, pk):
-        result = confirm_upload(attachment_id=pk, actor=request.user)
+        result = confirm_upload(attachment_id=pk, actor=request.user, purposes=APP_UPLOAD_PURPOSES)
         return Response(result)
 
 

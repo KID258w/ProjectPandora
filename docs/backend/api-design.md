@@ -89,7 +89,7 @@ Issue #8 已实现路由：`GET, POST /api/v1/app/personal-items/`、`GET, PATCH
 
 需求 09 的每日事项接口与首页内嵌月历已由 Issue #8 实现。月历由每日事项日期范围接口读取；`GET /api/v1/app/home/` 中保留的 `personal_daily_items` 是兼容摘要，不是首页完整月历的数据源。每日事项替代首页旧个人重点面板的数据用途，但不复用旧表，也不自动迁移旧个人重点数据。
 
-公司事项旧版本地 multipart 上传/删除路由已退役。`content_company_item_attachment` 模型暂时保留给 `migrate_legacy_company_item_attachments` 读取旧记录；新 API 只读写 `attachments_businessattachment` 和三类业务关联表。服务器若有旧附件，需在切换前后按[对象存储接入指南](cos-storage-prerequisites.md)完成数据迁移。
+公司事项旧版本地 multipart 上传/删除路由已退役。`content_company_item_attachment` 模型暂时保留给 `migrate_legacy_company_item_attachments` 读取旧记录；现行 API 通过 `attachments_businessattachment` 和各自的业务关联表读写文件。服务器若有旧附件，需在切换前后按[对象存储接入指南](cos-storage-prerequisites.md)完成数据迁移。
 
 | App 组织关系 | `GET /api/v1/app/organization/tree/`、`GET /api/v1/app/organization/members/{id}/`、`GET /api/v1/app/organization/members/{id}/avatar/` |
 | OpenAPI Schema / Swagger UI / ReDoc | `/api/schema/`、`/api/docs/`、`/api/redoc/` |
@@ -127,7 +127,7 @@ COS 前置状态（2026-12-04）：桶、子账号策略、本地凭据、Python
 
 ## 2. Web 管理端 API
 
-Web 管理端管理账号、组织、公司重要事项和审计记录；不提供常规任务、员工日志或 AI 数据接口。员工 App 操作记录接口是审计例外，只允许管理员读取操作元数据及限定的历史变更快照，不提供常规任务/日志列表或详情接口。以下为建议接口，`{id}` 表示资源 ID。
+Web 管理端管理账号、组织、员工合同档案、公司重要事项和审计记录；不提供常规任务、员工日志或 AI 数据接口。员工 App 操作记录接口是审计例外，只允许管理员读取操作元数据及限定的历史变更快照，不提供常规任务/日志列表或详情接口。以下为建议接口，`{id}` 表示资源 ID。
 
 | 功能 | 方法与路径 | 用途 / 主要权限 |
 |---|---|---|
@@ -217,6 +217,44 @@ Issue #1 的账号创建对齐已实现：`POST /api/v1/admin/users/` 使用 `us
 返回列表摘要字段，并额外返回 `before_data` 与 `after_data` 中允许展示的变更字段值。任务、日志及其进度/验收/评论等用于人工找回的业务内容可在详情中显示；密码、完整身份证号、令牌和头像二进制永不返回。标签关联的 `tag_ids` 快照使用 `[{"id": 标签ID, "name": "操作时标签名称"}]`；任务负责人集合的 `assignee_ids` 快照使用 `[{"id": 员工ID, "display_name": "操作时姓名"}]`。名称均在操作时固化；旧记录若只有数字 ID，服务端读取时尽可能依据保留的标签或员工记录补出名称。创建操作的 `before_data` 为空。该接口不提供一键恢复，管理员需按正常业务流程人工处理。
 
 列表与详情响应均设置 `Cache-Control: no-store`。未登录返回 `401`，非管理员返回 `403`，记录不存在返回 `404`。审计读取不改变记录状态，也不产生新的员工 App 操作记录。
+
+### 2.3 员工劳动合同档案（Issue #69 后端已实现）
+
+以下接口沿用统一响应封装。仅有效 Web 管理员令牌可操作现有业务员工的合同档案，含停用员工。档案、写入和文件地址响应均设置 `Cache-Control: no-store`。
+
+| 功能 | 方法与路径 | 用途 / 主要权限 |
+|---|---|---|
+| 员工列表合同提醒 | `GET /api/v1/admin/users/`（扩展响应） | 每名员工返回 `contract_summary: {status, expiring_soon}`；供员工行显示状态和 14 天红点 |
+| 员工合同档案 | `GET /api/v1/admin/users/{user_id}/contracts/` | 返回该员工的当前合同、待生效续签、历史记录及文件元数据；不返回 COS 地址 |
+| 登记合同或续签 | `POST /api/v1/admin/users/{user_id}/contracts/` | 建立新合同记录并关联已完成上传的主文件、补充文件 |
+| 编辑合同记录 | `PATCH /api/v1/admin/users/{user_id}/contracts/{contract_id}/` | 修改日期和文件关联；员工归属只读；不提供合同记录删除接口 |
+| 合同文件上传授权 | `POST /api/v1/admin/attachments/upload-intents/`、`POST /api/v1/admin/attachments/{attachment_id}/complete/` | 复用现有私有 COS 上传流程，新增 `purpose=employee_contract`；完成上传后才可关联合同 |
+| 合同主文件识别 | `POST /api/v1/admin/employee-contract-recognition/` | `multipart/form-data` 上传 `file`，可选 `employee_id`；后端直接识别本次请求文件，不访问 COS、不创建附件记录 |
+| 合同文件预览地址 | `GET /api/v1/admin/users/{user_id}/contracts/{contract_id}/files/{file_id}/preview-url/` | 重新校验管理员及合同文件关联；仅 PDF、PNG、JPEG 返回短时内联预览地址 |
+| 合同文件下载地址 | `GET /api/v1/admin/users/{user_id}/contracts/{contract_id}/files/{file_id}/download-url/` | 重新校验管理员及合同文件关联，返回短时附件下载地址 |
+
+登记请求包含 `signed_date`、`start_date`、`end_date`、`main_attachment_id` 和 `supplement_attachment_ids`。编辑请求仅提交需变更字段；若提交 `supplement_attachment_ids`，它表示保存后的完整补充文件集合。接口校验员工为业务账号、日期有效、上传文件已完成且用途为 `employee_contract`，总文件数不超过 10（含主合同），单文件不超过 10 MiB，并沿用现有扩展名白名单。超限或文件状态/归属不符时拒绝保存。
+
+员工合同摘要按 `Asia/Shanghai` 当前自然日和合同开始/结束日期计算，不持久化当前状态或到期红点。结束日当天仍有效；当前合同结束后，续签合同在其开始日期到达时成为当前合同。只有已登记且结束日期晚于当前合同结束日期的后续合同，才会关闭旧合同的 `expiring_soon` 提醒。合同文件列表只返回 ID、文件名、类型、大小和用途等元数据；预览及下载单独按次签发地址。
+档案响应包含 `employee_id`、`display_name`、`status`、`expiring_soon`、`current_contract`（可为 `null`）、`pending_contracts` 和 `history`。状态值 `unsigned`、`active`、`pending_effective`、`expired` 分别表示未签订、有合同、待生效、已失效；状态优先级为当前有效合同、未来开始的合同、已有历史、无记录。当前合同和未来合同都为空但有历史记录时为 `expired`；存在未来合同且无当前有效合同时为 `pending_effective`。档案和员工列表均按 `Asia/Shanghai` 自然日计算，开始日和结束日均有效。有效期重叠时优先保持较早开始的合同，同日起始按签订日期及 ID 倒序选择。待生效按开始日期排序，历史按签订日期和 ID 倒序。
+
+合同记录在登记（201）、编辑（200）及档案读取中使用同一结构，含 `id`、`employee_id`、三个日期、`created_at`、`updated_at`、`main_attachment`（主文件）和 `supplement_attachments`（补充文件数组）。文件含 `id`（附件 ID，也是地址端点的 `file_id`）、`original_name`、`mime_type`、`size_bytes`、`purpose`、`role`（`main` 或 `supplement`）和 `can_preview`。地址响应含 `url` 和 `expires_at`，默认有效期 5 分钟。合同文件通过专用地址接口授权。上传 PUT 须携带授权响应的全部 `headers`。COS 不可用时返回 503。
+
+创建、续签和编辑与 `AdminAuditLog` 同事务提交，模块为 `employee_contracts`，动作分别为 `create`、`renew` 和 `edit`。新记录若延续已有更早开始的合同则归为续签。审计保留操作者、员工 ID、日期和文件元数据。文件替换先提交新关联，再删除旧 COS 对象。删除失败由附件清理命令重试。若旧文件的上传地址仍有效，清理等到上传地址过期再删除。
+
+### 2.4 员工录入首份合同与 OCR
+
+`POST /api/v1/admin/users/` 可选接受 `initial_contract`，包含 `signed_date`、`start_date`、`end_date`、`main_attachment_id` 和 `supplement_attachment_ids`。省略该字段时沿用原员工创建行为；提供时，员工、首份合同、文件关联及管理员审计在同一数据库事务中提交，失败则全部回滚。
+
+合同主文件识别接口为 `POST /api/v1/admin/employee-contract-recognition/`，使用 `multipart/form-data`，必填 `file`，续约或编辑时可附加 `employee_id`，员工首次录入时不传。Web 在选择受支持的主文件后直接将本地文件发给该接口；后端校验管理员、文件大小、扩展名和 MIME 类型。识别请求不创建 `BusinessAttachment` 记录、不访问 COS；补充材料不触发识别。识别支持 PDF、PNG、JPEG、DOC、DOCX；其他允许归档的格式由管理员手工填写。
+
+Pandora 后端直接使用本次 multipart 请求中的主合同文件调用 DeepSeek OCR API `POST https://api.deepseek.com/v1/tools/ocr`（`multipart/form-data`，`purpose=text_recognition`）取得逐页文本，再将必要文本传给 DeepSeek 对话模型，以固定提示词和 JSON 输出模式抽取字段。支持识别格式为 PDF、PNG、JPEG、DOC、DOCX；TXT、XLS、XLSX 可上传归档，但不调用 OCR。Pandora 不经 DeepSeek Files API 保存合同文件；识别阶段也不创建 COS 对象或业务附件记录。
+
+员工首次录入返回 `recognized_fields` 中的 `display_name`、`id_number`、`username`、`signed_date`、`start_date` 和 `end_date`；缺失或歧义字段为 `null`，日期使用 `YYYY-MM-DD`。续约或编辑响应中的身份字段均为 `null`，只返回识别到的三个合同日期和 `identity_mismatch_fields` 字段名数组，不额外暴露员工身份资料或识别到的身份值。后端校验 JSON 结构和日期后才返回结果。
+
+DeepSeek 调用采用有界超时：OCR 预算最多 24 秒（流式读取最长等待 5 秒），模型抽取预算最多 15 秒；multipart 文件最大 10 MiB，Django 请求体上限为 12 MiB 以容纳表单开销，线上反向代理也必须允许至少 12 MiB 请求体。OCR 页数最多 100 页，发送给模型的文本最多 100,000 字符。请求体传输和处理仍受 Web/代理/Gunicorn 请求时限约束。超时、服务失败或识别异常返回错误，由 Web 保留人工填写入口。设置项有默认值；一般无需为此功能修改现有 `backend/.env`。需要调整时可设置 `DEEPSEEK_CONTRACT_MODEL`、`DEEPSEEK_CONTRACT_OCR_TIMEOUT_SECONDS`、`DEEPSEEK_CONTRACT_MODEL_TIMEOUT_SECONDS`、`DEEPSEEK_CONTRACT_MAX_PAGES` 和 `DEEPSEEK_CONTRACT_MAX_TEXT_CHARS`；后端对可调值设置上限。文件只在最终提交合同表单时走现有 COS 上传意向和完成校验流程。
+
+不保存或记录逐页 OCR 文本、完整提示词、模型原始响应或完整身份字段。合同原件和识别文本包含员工个人信息，会发往 DeepSeek 处理；上线前须确认甲方认可该外部处理方式并核实服务商侧数据留存规则。DeepSeek API Key 仍只由后端环境读取。
 
 ## 3. Android 业务端 API
 
@@ -401,15 +439,23 @@ Content-Type: application/json
 |---|---|
 | `GET /api/v1/app/ai/consent/` | 查看当前 AI 数据处理授权状态/版本 |
 | `POST /api/v1/app/ai/consent/` | 用户首次使用前明确同意；记录同意版本和时间 |
-| `GET, POST /api/v1/app/ai/conversations/` | 列出/创建本人独立会话，类型 `work` 或 `treehole` |
-| `GET, DELETE /api/v1/app/ai/conversations/{id}/` | 查看或删除本人会话；删除后不再用于后续上下文 |
-| `GET /api/v1/app/ai/conversations/{id}/messages/` | 查询会话消息 |
-| `POST /api/v1/app/ai/conversations/{id}/messages/` | 发送消息；树洞与工作助手会话隔离 |
-| `GET /api/v1/app/ai/mbti/questions/` | 获取轻量自我探索问题集及版本 |
-| `POST /api/v1/app/ai/mbti/answers/` | 提交作答并计算结果 |
-| `GET /api/v1/app/ai/mbti/result/` | 获取本人最新结果；不向经理或管理员开放 |
+| `GET, POST /api/v1/app/ai/conversations/` | 列出/创建本人通用 AI 对话 |
+| `GET, PATCH, DELETE /api/v1/app/ai/conversations/{id}/` | 查看、修改本人对话标题或删除对话；用户修改的标题不被自动覆盖 |
+| `GET /api/v1/app/ai/conversations/{id}/messages/` | 查询会话消息和附件展示元数据 |
+| `POST /api/v1/app/ai/conversations/{id}/messages/` | 发送文本和附件 ID；流式返回 DeepSeek 回答 |
+| `POST /api/v1/app/ai/conversations/{id}/messages/{message_id}/regenerate/` | 为已有用户消息重新生成回答，不重复创建用户消息 |
+| `POST /api/v1/app/ai/conversations/{id}/attachments/upload-intents/` | 为当前用户/对话附件申请私有 COS 短时上传地址 |
+| `POST /api/v1/app/ai/attachments/{id}/complete/` | 后端核对 COS 对象后确认附件上传完成 |
 
-工作助手只访问用户在请求中明确选择的本人任务/已提交日志，并只能生成建议或草稿，不自动写入任务/日志。树洞不读取业务数据；支持倾听、梳理、建议模式。AI 服务密钥保存在后端，不发送给客户端。模型厂商留存策略仍待确认。
+以上路由在 Issue #65 后端（`apps.ai`）已实现，均只接受 Android 业务用户令牌，Web 管理员没有读取入口。
+
+- **同意门禁**：发送消息、重新生成回答和申请附件上传前都要求当前 `AI_CONSENT_POLICY_VERSION` 的同意记录；缺失时返回 `403`，`data.detail` 为「请先阅读并同意 AI 数据处理说明。」，错误码 `ai_consent_required`，此时不落库消息也不调用模型。
+- **用户隔离**：所有路径按对话归属用户过滤；他人的对话、消息、附件一律返回 `404`，不泄露存在性。
+- **附件限制**：每条消息最多 5 个附件、单个文件不超过 20 MB；类型白名单为常见图片（PNG/JPEG/GIF/WebP）、PDF、DOC/DOCX、XLS/XLSX、PPT/PPTX 和 TXT。服务端校验是最终依据，客户端提示不能替代。
+- **消息状态**：`user` 消息固定 `completed`；`assistant` 消息为 `generating`/`completed`/`failed`/`stopped`，失败与停止保留 `error_message` 供 App 展示重试。
+- **标题**：首轮回答完成后自动生成；`PATCH` 修改标题会置 `title_is_edited=true`，之后不再被自动覆盖。
+
+AI 助手只处理用户在当前对话中输入的消息和附件，不自动访问任务、日志、组织或人员数据。首用数据处理同意、用户隔离、私有 COS 原件保存和服务端 DeepSeek 凭证均由后端负责；MBTI 与情绪树洞接口不属于当前一期。
 
 ## 4. 各 API 请求与响应示例
 
@@ -3164,15 +3210,15 @@ Issue2 不提供 `POST /api/v1/admin/users/{id}/reset-password/`。员工密码�
 ```
 
 
-### 4.8 Android AI 功能
+### 4.8 Android AI 助手
 
 #### GET /api/v1/app/ai/consent/
 
-**请求：** 无 JSON 请求体；如有筛选条件，查询参数见接口 URL。
+**请求：** 无 JSON 请求体。
 
 **响应 JSON**
 
-```json
+~~~json
 {
   "code": 200,
   "message": "success",
@@ -3183,41 +3229,41 @@ Issue2 不提供 `POST /api/v1/admin/users/{id}/reset-password/`。员工密码�
   },
   "requestId": "<uuid>"
 }
-```
+~~~
 
 #### POST /api/v1/app/ai/consent/
 
 **请求 JSON**
 
-```json
+~~~json
 {
   "policy_version": "1.0",
   "consent": true
 }
-```
+~~~
 
 **响应 JSON**
 
-```json
+~~~json
 {
   "code": 200,
   "message": "success",
   "data": {
     "has_consented": true,
     "policy_version": "1.0",
-    "consented_at": "2026-10-11T12:00:00+08:00"
+    "consented_at": "2026-12-10T12:00:00+08:00"
   },
   "requestId": "<uuid>"
 }
-```
+~~~
 
-#### GET /api/v1/app/ai/conversations/?type=work&page=1&page_size=20
+#### GET /api/v1/app/ai/conversations/?page=1&page_size=20
 
-**请求：** 无 JSON 请求体；如有筛选条件，查询参数见接口 URL。
+**请求：** 无 JSON 请求体。
 
 **响应 JSON**
 
-```json
+~~~json
 {
   "code": 200,
   "message": "success",
@@ -3228,89 +3274,165 @@ Issue2 不提供 `POST /api/v1/admin/users/{id}/reset-password/`。员工密码�
     "results": [
       {
         "id": 700,
-        "type": "work",
-        "title": "本周工作总结",
-        "created_at": "2026-10-11T12:00:00+08:00",
-        "updated_at": "2026-10-11T12:10:00+08:00"
+        "title": "COS 附件如何上传",
+        "title_is_edited": false,
+        "last_message_preview": "可以通过后端签发的临时地址上传。",
+        "created_at": "2026-12-10T12:00:00+08:00",
+        "updated_at": "2026-12-10T12:10:00+08:00"
       }
     ]
   },
   "requestId": "<uuid>"
 }
-```
+~~~
 
 #### POST /api/v1/app/ai/conversations/
 
 **请求 JSON**
 
-```json
-{
-  "type": "work",
-  "title": "本周工作总结"
-}
-```
+~~~json
+{}
+~~~
 
 **响应 JSON**
 
-```json
+~~~json
 {
   "code": 200,
   "message": "success",
   "data": {
     "id": 700,
-    "type": "work",
-    "title": "本周工作总结",
-    "created_at": "2026-10-11T12:00:00+08:00"
+    "title": null,
+    "title_is_edited": false,
+    "created_at": "2026-12-10T12:00:00+08:00"
   },
   "requestId": "<uuid>"
 }
-```
+~~~
 
 #### GET /api/v1/app/ai/conversations/700/
 
-**请求：** 无 JSON 请求体；如有筛选条件，查询参数见接口 URL。
+**请求：** 无 JSON 请求体。
 
 **响应 JSON**
 
-```json
+~~~json
 {
   "code": 200,
   "message": "success",
   "data": {
     "id": 700,
-    "type": "work",
-    "title": "本周工作总结",
-    "created_at": "2026-10-11T12:00:00+08:00",
-    "updated_at": "2026-10-11T12:10:00+08:00"
+    "title": "COS 附件如何上传",
+    "title_is_edited": false,
+    "created_at": "2026-12-10T12:00:00+08:00",
+    "updated_at": "2026-12-10T12:10:00+08:00"
   },
   "requestId": "<uuid>"
 }
-```
+~~~
 
-#### DELETE /api/v1/app/ai/conversations/700/
+#### PATCH /api/v1/app/ai/conversations/700/
 
-**请求：** 无 JSON 请求体；如有筛选条件，查询参数见接口 URL。
+**请求 JSON**
+
+~~~json
+{
+  "title": "COS 附件上传方式"
+}
+~~~
 
 **响应 JSON**
 
-```json
+~~~json
 {
   "code": 200,
   "message": "success",
   "data": {
-    "deleted": true
+    "id": 700,
+    "title": "COS 附件上传方式",
+    "title_is_edited": true,
+    "updated_at": "2026-12-10T12:12:00+08:00"
   },
   "requestId": "<uuid>"
 }
-```
+~~~
 
-#### GET /api/v1/app/ai/conversations/700/messages/?page=1&page_size=20
+#### DELETE /api/v1/app/ai/conversations/700/
 
-**请求：** 无 JSON 请求体；如有筛选条件，查询参数见接口 URL。
+删除后会话立即从列表和模型上下文中移除；COS 原件进入可重试的清理流程。
 
 **响应 JSON**
 
-```json
+~~~json
+{
+  "code": 200,
+  "message": "success",
+  "data": {
+    "deleted": true,
+    "attachment_cleanup": "scheduled"
+  },
+  "requestId": "<uuid>"
+}
+~~~
+
+#### POST /api/v1/app/ai/conversations/700/attachments/upload-intents/
+
+**请求 JSON**
+
+~~~json
+{
+  "original_name": "project-plan.pdf",
+  "mime_type": "application/pdf",
+  "size_bytes": 1048576
+}
+~~~
+
+**响应 JSON**
+
+~~~json
+{
+  "code": 200,
+  "message": "success",
+  "data": {
+    "attachment_id": 900,
+    "upload_url": "https://<signed-cos-url>",
+    "headers": {
+      "Content-Type": "application/pdf"
+    },
+    "expires_at": "2026-12-10T12:15:00+08:00"
+  },
+  "requestId": "<uuid>"
+}
+~~~
+
+客户端使用返回的短时地址 PUT 文件到 COS 后，调用完成确认接口。服务端核对对象后才允许消息关联该附件；不向客户端返回 COS 长期密钥或永久 URL。
+
+#### POST /api/v1/app/ai/attachments/900/complete/
+
+**请求：** 无 JSON 请求体。
+
+**响应 JSON**
+
+~~~json
+{
+  "code": 200,
+  "message": "success",
+  "data": {
+    "attachment_id": 900,
+    "status": "ready",
+    "original_name": "project-plan.pdf",
+    "mime_type": "application/pdf",
+    "size_bytes": 1048576
+  },
+  "requestId": "<uuid>"
+}
+~~~
+
+#### GET /api/v1/app/ai/conversations/700/messages/?page=1&page_size=20
+
+**响应 JSON**
+
+~~~json
 {
   "code": 200,
   "message": "success",
@@ -3320,144 +3442,58 @@ Issue2 不提供 `POST /api/v1/admin/users/{id}/reset-password/`。员工密码�
     "previous": null,
     "results": [
       {
-        "id": 701,
-        "role": "assistant",
-        "content": "我可以帮你整理本周的工作重点。",
+        "id": 702,
+        "role": "user",
+        "content": "请总结这个文件。",
         "status": "completed",
-        "created_at": "2026-10-11T12:10:00+08:00"
+        "attachments": [
+          {
+            "id": 900,
+            "original_name": "project-plan.pdf",
+            "mime_type": "application/pdf",
+            "size_bytes": 1048576
+          }
+        ],
+        "created_at": "2026-12-10T12:11:00+08:00"
       }
     ]
   },
   "requestId": "<uuid>"
 }
-```
+~~~
 
 #### POST /api/v1/app/ai/conversations/700/messages/
 
 **请求 JSON**
 
-```json
+~~~json
 {
-  "content": "请根据我选择的日志总结本周工作。",
-  "references": [
-    {
-      "type": "log",
-      "id": 301
-    }
-  ]
+  "content": "请总结这个文件。",
+  "attachment_ids": [900]
 }
-```
+~~~
 
-**响应 JSON**
+消息至少包含非空文本或一个附件。附件必须已完成上传，且属于当前用户和当前对话。此端点返回 Content-Type: text/event-stream，用于逐步显示模型回答：
 
-```json
-{
-  "code": 200,
-  "message": "success",
-  "data": {
-    "user_message": {
-      "id": 702,
-      "role": "user",
-      "content": "请根据我选择的日志总结本周工作。",
-      "created_at": "2026-10-11T12:11:00+08:00"
-    },
-    "assistant_message": {
-      "id": 703,
-      "role": "assistant",
-      "content": "本周主要完成了接口梳理，并计划补充测试用例。",
-      "status": "completed",
-      "created_at": "2026-10-11T12:11:02+08:00"
-    }
-  },
-  "requestId": "<uuid>"
-}
-```
+~~~text
+event: message_started
+data: {"user_message_id":702,"assistant_message_id":703,"requestId":"<uuid>"}
 
-#### GET /api/v1/app/ai/mbti/questions/
+event: assistant_delta
+data: {"delta":"文件主要说明了……","requestId":"<uuid>"}
 
-**请求：** 无 JSON 请求体；如有筛选条件，查询参数见接口 URL。
+event: message_completed
+data: {"assistant_message_id":703,"status":"completed","conversation":{"id":700,"title":"项目计划摘要","title_is_edited":false},"requestId":"<uuid>"}
 
-**响应 JSON**
+event: error
+data: {"code":502,"message":"AI 服务暂时不可用","requestId":"<uuid>"}
+~~~
 
-```json
-{
-  "code": 200,
-  "message": "success",
-  "data": {
-    "questionnaire_version": "v1",
-    "questions": [
-      {
-        "id": "q1",
-        "text": "做决定时，我更倾向于……",
-        "options": [
-          {
-            "id": "a",
-            "text": "先看事实"
-          },
-          {
-            "id": "b",
-            "text": "先看可能性"
-          }
-        ]
-      }
-    ]
-  },
-  "requestId": "<uuid>"
-}
-```
+发生超时或服务错误时发送 event: error，并将 AI 消息标记为失败；客户端断开/停止时，后端尽可能取消上游请求并记录停止状态。生成期间不会把失败结果伪装为完整回答。
 
-#### POST /api/v1/app/ai/mbti/answers/
+#### POST /api/v1/app/ai/conversations/700/messages/702/regenerate/
 
-**请求 JSON**
-
-```json
-{
-  "questionnaire_version": "v1",
-  "answers": [
-    {
-      "question_id": "q1",
-      "option_id": "a"
-    }
-  ]
-}
-```
-
-**响应 JSON**
-
-```json
-{
-  "code": 200,
-  "message": "success",
-  "data": {
-    "result_code": "ISTJ",
-    "summary": "偏好有计划地处理具体事务。",
-    "completed_at": "2026-10-11T12:20:00+08:00"
-  },
-  "requestId": "<uuid>"
-}
-```
-
-#### GET /api/v1/app/ai/mbti/result/
-
-**请求：** 无 JSON 请求体；如有筛选条件，查询参数见接口 URL。
-
-**响应 JSON**
-
-```json
-{
-  "code": 200,
-  "message": "success",
-  "data": {
-    "result_code": "ISTJ",
-    "summary": "偏好有计划地处理具体事务。",
-    "questionnaire_version": "v1",
-    "completed_at": "2026-10-11T12:20:00+08:00"
-  },
-  "requestId": "<uuid>"
-}
-```
-
-
+该请求为已有用户消息重新生成 AI 回答，不再次创建用户消息。响应采用与发送消息相同的 text/event-stream 事件格式；旧回答保留为历史记录并与新回答区分。
 ### 4.9 错误响应示例
 
 所有业务接口的失败响应也使用相同外层结构；字段校验信息放在 `data` 中：
@@ -3511,7 +3547,7 @@ Issue2 不提供 `POST /api/v1/admin/users/{id}/reset-password/`。员工密码�
 }
 ```
 
-以上业务接口示例统一采用 `code/message/data/requestId` 外壳。成功时 `code` 为 `200`、`message` 为 `success`；分页接口的 `count/next/previous/results` 位于 `data` 内。失败时 `code` 与 HTTP 状态码一致，例如 `400`、`401`、`403`、`404`、`409`，`data` 内放错误详情。`requestId` 为每次请求生成的追踪标识，应同时写入后端日志。
+以上业务接口示例统一采用 `code/message/data/requestId` 外壳。成功时 `code` 为 `200`、`message` 为 `success`；分页接口的 `count/next/previous/results` 位于 `data` 内。失败时 `code` 与 HTTP 状态码一致，例如 `400`、`401`、`403`、`404`、`409`，`data` 内放错误详情。`requestId` 为每次请求生成的追踪标识，应同时写入后端日志。AI 流式消息接口例外：HTTP 响应为 `text/event-stream`，事件数据携带消息状态和 `requestId`，错误事件不得改写为成功响应。
 
 `/api/schema/` 返回 OpenAPI 文档本身，`/api/docs/` 和 `/api/redoc/` 返回 HTML，因此它们不套业务响应外壳。头像二进制上传使用 `multipart/form-data`；业务附件通过 JSON 申请授权，由客户端直接 PUT 文件内容到 COS。
 
@@ -3525,7 +3561,7 @@ Web 管理员与 App 业务用户分别使用各自的认证空间申请上传�
 
 | 方法与路径 | 用途 |
 |---|---|
-| `POST /api/v1/admin/attachments/upload-intents/` | Web 管理员为 `company_item` 附件申请临时上传授权 |
+| `POST /api/v1/admin/attachments/upload-intents/` | Web 管理员为 `company_item` 或 `employee_contract` 附件申请临时上传授权 |
 | `POST /api/v1/admin/attachments/{id}/complete/` | 后端用 COS `HEAD` 核对对象存在、字节数与 MIME 后，将附件标记为可关联 |
 | `GET /api/v1/admin/attachments/{id}/download-url/` | 管理员下载任意状态公司事项中的已关联附件 |
 | `POST /api/v1/app/attachments/upload-intents/` | App 为 `task_definition` 或 `task_submission` 附件申请临时上传授权；任务成果必须提交 `task_id` 并校验任务及负责人权限 |
@@ -3540,13 +3576,140 @@ Web 管理员与 App 业务用户分别使用各自的认证空间申请上传�
 
 每个业务附件组最多 10 个文件、每个文件最多 10 MiB，类型白名单为 PDF、PNG、JPEG、TXT、DOC、DOCX、XLS、XLSX。前端提示不能替代后端校验。旧版 `MEDIA_ROOT` 文件的线上迁移和 COS 环境变量配置见[对象存储接入指南](cos-storage-prerequisites.md)。
 
+### 5.2 AI 聊天附件（已实现）
+
+AI 聊天附件使用第 3.6 节所列 AI 专用上传路由和独立归属记录（`ai_attachment`），不复用公司事项/任务的业务附件关联。原件保存在私有 COS；后端确认上传者、对话归属、文件类型、大小和数量后，才允许将文件交给 DeepSeek Files API。首版每条消息最多 5 个文件、每个文件最多 20 MB，支持常见图片、PDF、Word、Excel、PowerPoint 和 TXT。DeepSeek 文件引用失效时，后端可以从 COS 原件重新上传。删除对话立即撤销 Pandora 访问并安排删除 COS 对象；供应商侧保留规则需上线前核实。
+
+实现要点：
+
+- 客户端只拿到短时 PUT 地址与 `Content-Type`，不会获得 COS 密钥或永久 URL；完成确认由后端用 COS `HEAD` 核对对象存在、字节数与 MIME 后才置为 `ready`。
+- `pending`/`ready` 状态的附件超过 `AI_ATTACHMENT_ORPHAN_TTL_HOURS`（默认 24 小时）未关联时进入清理队列；删除失败的对象的行保留并累计 `delete_attempts`，可用 `python manage.py cleanup_ai_attachments` 重试。
+- 附件在 DeepSeek Files API 上传时即完成解析，对话请求用 `{"type":"file","file_id":…}` 内容块引用；引用失效时后端从 COS 原件重新上传并自动重试一次，不影响历史消息展示。
+- 服务端部署与 DeepSeek 配置见[AI 助手后端说明](ai-assistant.md)。
+
 ## 6. 联调前待定项
 
 1. 管理员与业务用户采用独立 Django 用户模型还是同一认证表的类型隔离；JWT 的受众和密钥策略。
 2. 组织调整后，历史日志/任务查看权限按当前组织关系还是创建时组织快照计算。
-3. AI 厂商数据留存、MBTI 题目和计分方案。
+3. DeepSeek 服务商侧对话/文件数据留存与删除规则（需在上线前核实并在数据处理说明中告知）、套餐额度与限流策略。
 4. 精确分页上限、字段长度、错误码清单、访问频率限制和刷新令牌有效期。
 
 ## 7. 与 Swagger 的关系
 
 本设计稿包含已实现接口和仍在讨论中的接口；已实现的业务附件路由已在 DRF View/Serializer 上补充中文 `summary`、`description`、参数和响应 Schema，并出现在 `/api/docs/`。其他未实现路径不代表 Swagger 已提供。使用步骤见 [`swagger-guide.md`](../cooperate/swagger-guide.md)。
+
+## CRM 客户、订单、线下业务与跟进记录（OpenSpec `crm-manual-customers-followups`、`crm-authorization`）
+
+以下列出 CRM 接口。Web 端继续沿用现有管理端认证、授权和审计规则；App CRM 授权由创始人管理，后端按全局或单客户范围逐请求校验。
+
+### Web 管理端 CRM
+
+| 方法与路径 | 用途 / 主要权限 |
+|---|---|
+| `GET /api/v1/admin/crm/customers/` | 分页商城 Excel 导入客户列表；现有管理员权限 |
+| `GET /api/v1/admin/crm/customers/{customer_id}/` | Excel 导入客户的商城资料详情；现有管理员权限 |
+| `PATCH /api/v1/admin/crm/customers/{customer_id}/` | 修改 Excel 客户可编辑商城资料；商城用户名作为匹配键，不允许直接修改；现有管理员权限 |
+| `DELETE /api/v1/admin/crm/customers/{customer_id}/` | 永久删除 Web 可见的 Excel 客户、相关订单、跟进记录及其线下业务关联；共享业务保留给其他客户；现有管理员权限 |
+| `GET /api/v1/admin/crm/customers/{customer_id}/orders/` | 客户 Excel 导入线上订单分页、关键词查询和筛选；现有管理员权限 |
+| `GET /api/v1/admin/crm/orders/{order_id}/` | 读取 Excel 导入线上订单；其他来源对象返回不可见；现有管理员权限 |
+| `PATCH /api/v1/admin/crm/orders/{order_id}/` | 修改 Excel 导入线上订单；现有管理员权限 |
+| `DELETE /api/v1/admin/crm/orders/{order_id}/` | 永久删除 Excel 导入线上订单；现有管理员权限 |
+| `POST /api/v1/admin/crm/orders/import/` | 以 `multipart/form-data` 上传商城 Excel 并导入；现有管理员权限 |
+
+Web 客户列表只查询 Excel 导入来源的客户，订单列表只返回 Excel 导入来源的订单；App 手工客户和 App 手工订单不进入 Web 数据集。列表参数：`keyword` 匹配实名、商城用户名及其线上订单收件手机号；`membership=all|member|non_member`（`member` 包含已过期会员）；`real_name=all|verified|unverified`；支持 `page`、`page_size`。非法筛选值返回 `400`。默认已实名客户优先，再按显示名（实名，否则商城用户名）、ID 稳定排序。商城客户响应包含商城用户名 `mall_username`、实名 `real_name`、显示名 `display_name`、会员到期日、会员已省金额、活动参与次数、未中奖次数、`profile_imported_at`、`membership_status`（`active`、`expired`、`none`）和创建/更新时间；`member_saved_amount` 等金额响应为两位小数字符串。会员有效期按 `Asia/Shanghai` 当天比较，截止日当天仍有效。
+
+线上订单列表参数：`keyword` 匹配订单编号、商品信息或交易单号；`order_status=normal|other` 按订单状态筛选，其中 `other` 包含所有未归入正常组的原始状态；`payment_status=paid|unpaid` 按支付状态分类筛选；`amount_min`、`amount_max` 按 `order_amount`（订单金额）过滤；`ordered_from`、`ordered_to` 支持 ISO 8601 日期或带时区时间，仅日期时起始取当天 00:00:00、结束取当天 23:59:59.999999（`Asia/Shanghai`）。金额和下单时间边界均包含；非法参数或倒置范围返回 `400`。订单默认按 `ordered_at`、ID 倒序。订单响应中的 `order_status` 和 `payment_status` 是导入或录入的具体状态文本；界面直接展示原文。筛选只影响结果集，不改写响应值。订单响应还包含来源、序号（系统订单 ID）、客户 ID、订单编号、收货人、手机号、收货地址、交易单号、快递公司、快递单号、商品信息、订单金额、实付金额、下单时间和创建/更新时间。
+
+导入请求使用字段 `file`，当前实现接受商城导出的 `.xlsx` 工作簿（`openpyxl` 只读模式解析，无法解析或旧式 `.xls` 整体返回 `400`）。单次最多 50,000 条非空数据行；超过行数上限或超过文件大小上限时，整份文件在写入前拒绝。文件默认最大 100 MiB，可用后端环境变量 `CRM_IMPORT_MAX_FILE_BYTES` 覆盖；如覆盖，需同步 Web 的 `MAX_IMPORT_FILE_BYTES`。表头必须包含：`用户名称`、`订单编号`、`商品信息`、`订单金额`、`实付金额`、`订单状态`、`支付状态`、`下单时间`；可选列包括 `会员备注`、`会员到期日`、`会员权益已省金额`、`活动参与次数`、`未中奖次数`、`收货人`、`手机号`、`收货地址`、`交易单号`、`快递公司`、`快递单号`，模板的 `序号` 列忽略、响应序号使用系统订单 ID。空行不计入 `total_rows`。正常响应（`200`）包括 `total_rows`、`created_customers`、`updated_customers`、`created_orders`、`updated_orders`、`skipped_rows` 和 `row_errors: [{row, order_number, field, message}]`；`row` 为 Excel 行号（表头为第 1 行），`field` 使用接口字段名中文消息说明原因；每行最多返回一条错误，其余有效行继续处理。`skipped_rows` 为同一文件内被后出现的有效同订单编号行覆盖的较早有效行；重复编号以最后一条有效行为准，后出现的无效行不覆盖前面的有效行。按用户名称去除首尾空白后精确匹配客户，找不到时自动建商城来源档案；会员资料逐字段以非空值更新，空会员列保留已有值，数字 `0` 为有效值，新客户空字段保持为空；导入不删除文件中未出现的历史订单。订单编号全局唯一：已存在的商城来源订单可更新为本行数据；若撞到 App 手工来源订单，该行报告冲突并跳过，原订单及客户归属不变。导入与手动修改的管理端操作写入 `AdminAuditLog` 的 `crm` 模块，审计只保存统计与对账字段，不保存手机号、地址或完整导入行。
+
+生产入口反向代理需允许略大于文件限制的请求体（默认 100 MiB 文件时建议至少 105 MiB），以容纳 multipart 边界；若修改 `CRM_IMPORT_MAX_FILE_BYTES`，同时同步 Web 的 `MAX_IMPORT_FILE_BYTES` 和反向代理上限。
+
+状态筛选分组：导入和手工录入接受非空的 `order_status`、`payment_status` 原文（最多 100 个字符），不再把状态映射后存储，也不因状态文本不在映射表中而拒绝该行。订单状态筛选只明确识别正常状态：`正常`/`normal`/`已完成`/`完成`/`交易完成`/`交易成功`/`已发货`/`已收货`/`待发货`/`待收货`/`处理中`/`待付款`/`等待付款` → `normal`；所有其它原文（包括已取消、已关闭、已退款、售后及未映射的新状态）均属于 `other`。支付状态分组为：`已支付`/`paid`/`支付成功`/`付款成功`/`已付款` → `paid`；`未支付`/`unpaid`/`待支付`/`未付款`/`待付款`/`等待付款`/`支付失败`/`失败`/`已退款`/`退款`/`refunded` → `unpaid`。未配置的支付状态原文仍保存并展示，但暂不命中已支付/未支付筛选。金额解析去除常见货币符号/千分位后校验非负、最多两位小数；下单时间支持 Excel 日期单元格、ISO 8601 及常见 `YYYY-MM-DD HH:mm[:ss]` 格式，无时区时按 `Asia/Shanghai` 解释。
+
+Web 客户资料 PATCH 仅接受实名、会员到期日、已省金额、活动参与次数和未中奖次数。来自 Excel 的字段在后续导入时以最新商城数据为准；商城用户名是外部匹配键，不通过普通编辑修改。Web 不能手工新建客户。
+
+### Android App CRM
+
+| 方法与路径 | 用途 / 主要权限 |
+|---|---|
+| `GET /api/v1/app/crm/access/` | 当前启用 App 用户读取 CRM 入口和数据范围；无授权时 `200` 返回 `has_access=false` |
+| `GET /api/v1/app/crm/assignable-users/?keyword=...` | CRM 负责人和参与员工选择器；创始人及全局权限员工可搜索全公司有效员工，单客户权限可选择创始人及现有岗位可指派范围；不改变任务模块的员工选择权限 |
+| `GET /api/v1/app/crm/authorizations/` | 分页查看未过期的全局、有效及待生效单客户授权；仅创始人 |
+| `POST /api/v1/app/crm/authorizations/` | 授予员工全局 CRM 权限或指定客户权限；仅创始人 |
+| `DELETE /api/v1/app/crm/authorizations/{authorization_id}/` | 撤销一条授权；仅创始人；成功返回 `204` |
+| `GET /api/v1/app/crm/customers/?keyword=...` | 全局权限可搜索所有客户；单客户权限只返回获授权客户；用于客户列表及授权范围内详情导航 |
+| `GET /api/v1/app/crm/customer-candidates/?keyword=...` | 线下业务多客户选择器；仅创始人或全局 CRM 权限 |
+| `POST /api/v1/app/crm/customers/` | 新建 App 来源客户档案；仅创始人或全局 CRM 权限；姓名／称呼必填，手机号和备注选填 |
+| `GET /api/v1/app/crm/customers/{customer_id}/` | 查看客户资料；全局权限可访问全部客户，单客户权限仅限获授权客户 |
+| `PATCH /api/v1/app/crm/customers/{customer_id}/` | 编辑客户档案；仅创始人或全局 CRM 权限；不能更改来源或商城用户名 |
+| `DELETE /api/v1/app/crm/customers/{customer_id}/` | 永久删除任一来源客户及关联数据；仅创始人或全局 CRM 权限；成功返回 `204` |
+| `GET /api/v1/app/crm/customers/{customer_id}/orders/` | 查看该客户线上订单；需有全局权限或该客户的有效授权 |
+| `POST /api/v1/app/crm/customers/{customer_id}/orders/` | 为当前客户单条录入线上订单；需有全局权限或该客户的有效授权；服务端记录创建员工 |
+| `GET /api/v1/app/crm/orders/{order_id}/` | 查看线上订单；需全局权限或该订单所属客户的有效授权 |
+| `PATCH /api/v1/app/crm/orders/{order_id}/` | 修改线上订单；全局权限可修改任意订单，单客户权限仅限本人创建且属于授权客户的订单 |
+| `DELETE /api/v1/app/crm/orders/{order_id}/` | 永久删除线上订单；全局权限可删除任意订单，单客户权限仅限本人创建且属于授权客户的订单；成功返回 `204` |
+| `GET /api/v1/app/crm/customers/{customer_id}/offline-businesses/` | 查看该客户关联的线下业务及该客户明细；需有全局权限或该客户的有效授权 |
+| `POST /api/v1/app/crm/customers/{customer_id}/offline-businesses/` | 从当前客户档案新建单客户线下业务；需有全局权限或该客户的有效授权；服务端记录创建员工 |
+| `GET /api/v1/app/crm/offline-businesses/` | 分页查看业务；全局权限返回全部业务，单客户权限只返回关联授权客户的业务并过滤其他客户明细 |
+| `POST /api/v1/app/crm/offline-businesses/` | 新建并关联一位或多位客户的业务；仅创始人或全局 CRM 权限 |
+| `GET /api/v1/app/crm/offline-businesses/{business_id}/` | 查看共享业务；单客户权限只能访问关联授权客户的业务，并且响应不含其他客户身份或逐客户信息 |
+| `PATCH /api/v1/app/crm/offline-businesses/{business_id}/` | 修改业务；全局权限可修改任意业务，单客户权限仅限本人创建且关联至少一位授权客户的业务，提交的客户明细不能新增/移除关联 |
+| `DELETE /api/v1/app/crm/offline-businesses/{business_id}/` | 删除整条业务；全局权限可删除任意业务，单客户权限仅限本人创建且所有关联客户均在授权范围内；成功返回 `204` |
+| `PATCH /api/v1/app/crm/offline-businesses/{business_id}/customers/{customer_id}/` | 修改客户逐项明细；全局权限可修改，单客户权限仅限本人创建的授权客户业务 |
+| `DELETE /api/v1/app/crm/offline-businesses/{business_id}/customers/{customer_id}/` | 移除客户关联；仅创始人或全局 CRM 权限，且只允许 `business_list` 来源 |
+| `GET /api/v1/app/crm/customers/{customer_id}/follow-ups/` | 查看该客户跟进记录及创建者；需有全局权限或该客户的有效授权 |
+| `POST /api/v1/app/crm/customers/{customer_id}/follow-ups/` | 为当前客户创建跟进记录；需有全局权限或该客户的有效授权，创建员工由认证账号确定 |
+| `PATCH /api/v1/app/crm/customers/{customer_id}/follow-ups/{follow_up_id}/` | 编辑跟进记录；全局权限可编辑任意记录，单客户权限仅限本人创建的记录；保留原创建者 |
+| `DELETE /api/v1/app/crm/customers/{customer_id}/follow-ups/{follow_up_id}/` | 永久删除跟进记录；全局权限可删除任意记录，单客户权限仅限本人创建的记录；成功返回 `204` |
+
+`GET /api/v1/app/crm/access/` 的 `data` 包含 `has_access`、`global_access`、当前生效的 `customer_ids` 以及 `can_manage_authorizations`。员工端根据该响应显示 CRM 入口；权限仍由后端独立执行。授权创建请求使用 `scope=global` 或 `scope=customer`。`global` 仅提交 `employee_id`，不设置时间并永久有效；`customer` 必须提交 `employee_id`、`customer_id`、`starts_at` 和 `ends_at`。时间按 `Asia/Shanghai` 解释，授权有效区间为 `[starts_at, ends_at)`。授权列表 `data.results` 包含员工、范围、客户（如有）、开始/结束时间、`status`（`active` 或 `pending`）和创建时间；未来开始的授权显示为待生效。客户端不能指定授权人或创建者。员工、客户不存在或无效返回 `400`；重复全局授权或同员工同客户的重叠时间段返回 `409`。授权管理 API 仅创始人可调用，员工不能转授。授权列表返回未过期的客户授权及全部尚未撤销的全局授权；到期记录在访问校验及清理命令中物理删除。
+
+```json
+{"employee_id": 42, "scope": "global"}
+```
+
+```json
+{"employee_id": 42, "scope": "customer", "customer_id": 301,
+ "starts_at": "2026-12-23T09:00:00+08:00", "ends_at": "2027-01-06T18:00:00+08:00"}
+```
+
+所有 App 新建线上订单、线下业务和跟进记录时，响应包含只读 `created_by`（员工 ID、显示名），由后端从认证账号写入且不可由客户端更改。单客户权限员工的客户列表仅返回授权客户；业务详情共享字段可见，但 `customer_details` 只返回授权客户的明细，不能暴露其他客户姓名、ID、数量、金额或备注。客户候选搜索及业务列表多客户创建只允许全局权限。
+
+App 客户列表可以包含商城导入客户和 App 手工客户。会员筛选按会员到期资料分类，手工客户属于非会员；姓名状态筛选中，必填 `manual_display_name` 的 App 手工客户归入“已实名/已登记姓名”，没有 `real_name` 的商城客户归入“未实名”。手工姓名状态表示档案已登记姓名／称呼，不代表完成商城实名验证。`display_name` 优先返回商城实名、商城用户名，再回退到手工姓名／称呼。客户详情订单筛选复用 Web 的订单参数。App 手工创建的客户及订单不在 Web CRM 返回。App 不提供客户 Excel 导入、Web 订单批量维护或线下业务付款状态。
+
+线上订单 POST 的客户 ID 由路径确定，不接受正文覆盖（未知字段返回 `400`）。必填字段为 `order_number`、`goods_info`、`order_amount`、`paid_amount`、`order_status`、`payment_status`、`ordered_at`；两个状态字段为最多 100 个字符的非空原文。交易单号、收件人与物流信息可空，空字符串规范化为 `null`。金额不得为负；App 手工录入重复订单号返回 `409`，不创建重复订单；订单全局唯一约束跨客户生效。App 新建订单保存 `created_by`。全局权限可通过订单详情 PATCH/DELETE 维护任意订单；单客户权限只能维护本人创建且属于有效授权客户的订单。空白选填字段会清除原值；重复订单编号校验返回 `400`，并发冲突返回 `409`。App 录入、编辑和删除均写入 App 操作审计 `crm` 模块，只保存对账字段，不保存收货人、手机号、地址与物流值。Web 线上订单 PATCH 可修正订单字段并同样校验订单编号唯一（重复时为字段校验 `400`）。
+
+App 新建客户档案使用 `POST /api/v1/app/crm/customers/`，请求含必填 `manual_display_name` 和选填 `contact_phone`、`profile_note`；来源由服务端设置为 `app_manual`，商城账号及会员资料为空。客户 PATCH 按来源接受字段：`app_manual` 接受 `manual_display_name`、`contact_phone`、`profile_note`；`mall_import` 接受 `real_name`、`member_expires_on`、`member_saved_amount`、`member_activity_count`、`member_unwon_count`。来源和 `mall_username` 不可修改；未提供字段保持不变，显式提交空值可清空可空字段。商城资料手工更正仍可能被下一次 Excel 导入的非空值覆盖，导入空白字段保留原值。App 手工档案之间不做自动匹配或合并。Excel 仅按商城用户名匹配 `mall_import` 档案；即使同一个人后来出现在 Excel 中，导入也创建/更新另一条商城档案，不会与 App 手工档案关联或合并。客户列表及详情响应携带档案来源。App 手工创建的线上订单来源记为 `app_manual`；商城 Excel 导入的订单来源记为 `mall_import`。App 手工客户也允许单条录入线上订单，这些订单可在该 App 客户档案中查看。Web 客户和订单查询只返回 `mall_import` 数据。订单号全局唯一；若 Excel 行与已有 `app_manual` 订单撞号，该行在导入结果中返回订单编号冲突并跳过，不更新现有订单或客户归属。迁移使用匹配的 App CRM 创建审计记录回填历史 `app_manual` 订单，其余历史订单保留 `mall_import` 默认来源。
+
+App 客户资料卡中的删除按钮与“编辑客户资料”并排，mall_import 和 app_manual 两种来源均适用。客户端必须二次确认并说明将永久删除客户档案、全部线上订单、跟进记录及该客户的线下业务关联；同一共享业务若仍关联其他客户则保留，若变成无客户关联则同时清理业务和参与关系。仅创始人或全局 CRM 权限可删除客户。删除成功返回 `204` 并返回客户列表。服务端按当前授权校验并写入现有 App CRM 操作审计。
+
+跟进记录的 `POST /api/v1/app/crm/customers/{customer_id}/follow-ups/` 正文包含 `title`、`followed_up_at`、`content` 和可空的 `association_note`。跟进员工从当前认证账号取得，客户端不能指定或覆盖；`association_note` 仅为自由文本，不校验或保存线下业务外键。创建成功返回完整跟进记录，列表响应包含 `followed_by`（员工 ID、显示名）及创建时间。跟进记录 `PATCH` 仅接受 `title`、`followed_up_at`、`content` 和 `association_note`，不可更改客户归属或原跟进员工；省略字段保留原值，选填关联说明显式置空可清除。`DELETE` 永久删除单条记录并返回 `204`。App 删除前二次确认。全局 CRM 权限可创建、编辑和删除任意记录；单客户权限可创建授权客户的记录，并且仅可编辑/删除本人创建的记录。跟进操作写入现有 App CRM 操作审计。
+
+线下业务 POST/PATCH 的共享字段为：
+
+```json
+{
+  "business_type": "enterprise_visit",
+  "name": "企业参访交流",
+  "occurred_at": "2026-12-16T14:00:00+08:00",
+  "primary_responsible_id": 15,
+  "participant_ids": [15, 23],
+  "description": "参访与交流说明",
+  "customer_details": [
+    {"customer_id": 301, "quantity": 1, "amount": "1200.00", "note": "客户备注"},
+    {"customer_id": 302, "quantity": 2, "amount": "0.00", "note": "客户备注"}
+  ]
+}
+```
+
+`business_type` 的值为 `performance_ticket`、`private_banquet`、`enterprise_visit`、`salon`、`other`。响应包含只读的 `entry_source`（`customer_profile` 或 `business_list`），来源由 POST 路径确定且不可更改；旧记录在迁移后默认为 `business_list`。发生时间使用带时区的 ISO 8601 时间并且不能晚于当前时间。新建或新增关联时不校验客户是否拥有商城账号、实名或会员资格。候选客户接口 `GET /api/v1/app/crm/customer-candidates/` 按显示名、实名、商城用户名、手机号或商城订单收件手机号匹配关键词，并返回所有来源客户，仅全局 CRM 权限可用。客户档案入口仅接受一条客户明细，且明细中的 `customer_id` 必须等于路径 ID。`business_list` 来源可在后续 PATCH 中增加、移除客户；`customer_profile` 来源的 PATCH 必须保留原客户集合，尝试添加或移除时返回 `400`，直接调用客户关联 DELETE 也返回 `400`。`quantity` 为正整数，`amount` 为最多两位小数的非负十进制金额。App 创建时 `created_by` 由认证账号写入；单客户权限仅能从客户档案创建，无法创建多客户业务。
+
+线下业务列表按发生时间和 ID 降序分页。响应包含 `primary_responsible` 和 `participants`（员工 ID 和显示名）、只读 `created_by`（员工 ID 和显示名）、`can_edit`、`can_delete`、`customer_count` 以及 `customer_details`。全局权限下 `customer_count` 和明细覆盖全部关联客户；单客户权限下数量和明细只覆盖授权范围内客户，且不得据此暴露其他客户身份或逐客户字段。单客户员工只可编辑本人创建且关联授权客户的业务；提交客户明细时不能添加或移除关联，服务端保留被过滤的未授权明细。整条业务删除只在所有关联客户都处于当前授权范围时开放。
+
+修改共享字段会更新所有关联客户所见的信息。整条 PATCH 省略 `customer_details` 时保留现有关联；提交该字段时按非空集合替换，校验新增客户，已有客户即使会员已过期也可编辑或保留。逐客户 PATCH 只更新该客户明细。两个 DELETE 接口成功时均返回 `204`，无响应体。
+
+客户删除为物理删除。Web 确认界面说明将删除商城资料、该客户全部线上订单（包括 App 手工来源订单）、跟进记录和线下业务关系；App 资料卡旁的删除操作适用于任一来源客户并显示相同的级联影响。删除后若共享业务仍有其他客户，保留共享业务及其他客户明细；若无关联客户则清理业务和参与关系。后续 Excel 再出现该商城用户名时，按新客户建档。后端删除客户时级联清除其线上订单、跟进记录和业务关联。
+
+Web 端所有 CRM 客户/订单写操作（导入、客户修改/删除、订单修改/删除）写入 `AdminAuditLog` 的 `crm` 模块；App 单条订单录入写入 `AppOperationAuditLog` 的 `crm` 模块。CRM 响应统一使用 `no-store` 缓存控制，避免客户资料被缓存。
+
+错误约定：字段或 Excel 行校验错误返回 `400`；未认证返回 `401`；无有效 CRM 授权或违反写入范围/创建者规则返回 `403`；单客户授权下的其他客户资源按不可见资源返回 `404`；重复的 App 手工订单编号返回 `409`。全部 CRM API 使用本文件第 5 节的通用 JSON 响应外壳。

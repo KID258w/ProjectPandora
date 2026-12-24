@@ -20,6 +20,8 @@ CORS 只决定浏览器能否跨来源调用 COS，不提供认证或授权。An
 4. 创建或更新事项/任务、提交任务成果时，客户端一并提交 `attachment_ids`。后端校验归属和业务用途后保存关联。
 5. 详情只返回文件名、类型、大小和附件 ID。用户点下载时，后端重新检查业务权限并签发五分钟有效的 GET 地址。
 
+员工合同上传使用 `business-attachments/employee-contracts/` 下的私有对象。浏览器 PUT 需携带签发响应中的 `Content-Type` 和 `x-cos-forbid-overwrite`。按[腾讯云 PUT Object 说明](https://www-sg.tencentcloud.com/document/product/436/7749)，后一个头在开启版本控制的桶中不生效。合同桶需保持私有且未启用版本控制。移除关联后，旧文件不再签发访问地址。若旧文件的 PUT 地址仍有效，清理在该地址过期后删除对象，以免地址被重用时重建旧文件。用隔离的测试配置完成 PUT、HEAD、预览、下载和清理联调后再发布。
+
 目前限制为每个附件组最多 10 个文件、单文件最多 10 MiB；类型为 PDF、PNG、JPEG、TXT、DOC、DOCX、XLS、XLSX。未关联文件超过 24 小时后由清理命令删除。具体接口和响应见 [API 设计文档的 COS 业务附件章节](api-design.md#51-cos-业务附件已实现)。
 
 ## 服务器配置与首次部署

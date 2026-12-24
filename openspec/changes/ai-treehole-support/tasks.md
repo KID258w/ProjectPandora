@@ -1,3 +1,5 @@
+> **暂缓（2026-12-10）：** 当前 AI 地图一期不实施此 change；除非产品范围重新确认，否则不要开始或勾选以下任务。详情见 `proposal.md`。
+
 ## 1. Isolated Treehole support
 
 - [ ] 1.1 Add Treehole conversation type and enforce owner-only access separate from Work Assistant conversations.

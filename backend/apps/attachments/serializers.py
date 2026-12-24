@@ -13,6 +13,18 @@ class UploadIntentInputSerializer(StrictInputMixin, serializers.Serializer):
     task_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
 
 
+ADMIN_UPLOAD_PURPOSES = (BusinessAttachment.Purpose.COMPANY_ITEM, BusinessAttachment.Purpose.EMPLOYEE_CONTRACT)
+APP_UPLOAD_PURPOSES = (BusinessAttachment.Purpose.TASK_DEFINITION, BusinessAttachment.Purpose.TASK_SUBMISSION)
+
+
+class AdminUploadIntentInputSerializer(UploadIntentInputSerializer):
+    purpose = serializers.ChoiceField(choices=ADMIN_UPLOAD_PURPOSES)
+
+
+class AppUploadIntentInputSerializer(UploadIntentInputSerializer):
+    purpose = serializers.ChoiceField(choices=APP_UPLOAD_PURPOSES)
+
+
 class UploadIntentSerializer(serializers.Serializer):
     attachment_id = serializers.IntegerField()
     upload_url = serializers.URLField()

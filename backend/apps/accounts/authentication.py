@@ -84,3 +84,18 @@ class IsBusinessUser(BasePermission):
             self.message = "组织负责人暂缺，App 服务暂不可用。"
             return False
         return True
+
+
+class IsActiveFounder(BasePermission):
+    """App 写接口权限：仅启用且业务角色为创始人的账号可写入。"""
+
+    message = "仅启用的创始人可执行此操作。"
+
+    def has_permission(self, request, view):
+        user = request.user
+        return bool(
+            user.is_authenticated
+            and user.is_active
+            and user.account_type == User.AccountType.BUSINESS
+            and user.business_role == User.Role.FOUNDER
+        )

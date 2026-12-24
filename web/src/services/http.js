@@ -18,6 +18,13 @@ http.interceptors.request.use((config) => {
   if (accessToken) {
     config.headers.Authorization = `Bearer ${accessToken}`
   }
+  if (typeof FormData !== 'undefined' && config.data instanceof FormData) {
+    if (typeof config.headers.delete === 'function') config.headers.delete('Content-Type')
+    else {
+      delete config.headers['Content-Type']
+      delete config.headers['content-type']
+    }
+  }
   return config
 })
 
@@ -50,6 +57,11 @@ export function getApiErrorMessage(error) {
     team_id: '所属团队',
     username: '手机号',
     id_number: '身份证号',
+    signed_date: '签订日期',
+    start_date: '开始日期',
+    end_date: '结束日期',
+    main_attachment_id: '主合同文件',
+    supplement_attachment_ids: '补充材料',
     display_name: '姓名',
     name: '名称',
     description: '说明',
@@ -61,6 +73,30 @@ export function getApiErrorMessage(error) {
     body: '事项正文',
     item_ids: '事项顺序',
     file: '附件',
+    membership: '会员筛选',
+    real_name: '会员备注（实名）',
+    keyword: '关键词',
+    order_number: '订单编号',
+    order_status: '订单状态',
+    payment_status: '支付状态',
+    order_amount: '订单金额',
+    paid_amount: '实付金额',
+    ordered_at: '下单时间',
+    amount_min: '最低订单金额',
+    amount_max: '最高订单金额',
+    ordered_from: '下单开始日期',
+    ordered_to: '下单结束日期',
+    member_expires_on: '会员到期日',
+    member_saved_amount: '会员权益已省金额',
+    member_activity_count: '活动参与次数',
+    member_unwon_count: '未中奖次数',
+    goods_info: '商品信息',
+    transaction_number: '交易单号',
+    recipient_name: '收货人',
+    recipient_phone: '手机号',
+    shipping_address: '收货地址',
+    courier_company: '快递公司',
+    tracking_number: '快递单号',
     reason: '下线原因',
     status: '事项状态',
     actor_id: '员工',
@@ -94,16 +130,43 @@ export const adminApi = {
   user: (id) => http.get(`/admin/users/${id}/`),
   updateUser: (id, data) => http.patch(`/admin/users/${id}/`, data),
   createUser: (data) => http.post('/admin/users/', data),
+  recognizeEmployeeContract: (file, employeeId) => {
+    const data = new FormData()
+    data.append('file', file, file.name)
+    if (employeeId != null) data.append('employee_id', String(employeeId))
+    return http.post('/admin/employee-contract-recognition/', data, { timeout: 58000 })
+  },
+  employeeContracts: (userId) => http.get(`/admin/users/${userId}/contracts/`),
+  createEmployeeContract: (userId, data) => http.post(`/admin/users/${userId}/contracts/`, data),
+  updateEmployeeContract: (userId, contractId, data) => http.patch(`/admin/users/${userId}/contracts/${contractId}/`, data),
+  employeeContractFilePreview: (userId, contractId, fileId) => http.get(
+    `/admin/users/${userId}/contracts/${contractId}/files/${fileId}/preview-url/`,
+  ),
+  employeeContractFileDownload: (userId, contractId, fileId) => http.get(
+    `/admin/users/${userId}/contracts/${contractId}/files/${fileId}/download-url/`,
+  ),
   dashboard: () => http.get('/admin/dashboard/'),
   auditLogs: (params = {}) => http.get('/admin/audit-logs/', { params: { page_size: 100, ...params } }),
   appOperationLogs: (params = {}) => http.get('/admin/app-operation-logs/', { params }),
   appOperationLog: (id) => http.get(`/admin/app-operation-logs/${id}/`),
+  crmCustomers: (params = {}) => http.get('/admin/crm/customers/', { params }),
+  crmCustomer: (id) => http.get(`/admin/crm/customers/${id}/`),
+  updateCrmCustomer: (id, data) => http.patch(`/admin/crm/customers/${id}/`, data),
+  deleteCrmCustomer: (id) => http.delete(`/admin/crm/customers/${id}/`),
+  crmOrders: (customerId, params = {}) => http.get(`/admin/crm/customers/${customerId}/orders/`, { params }),
+  updateCrmOrder: (id, data) => http.patch(`/admin/crm/orders/${id}/`, data),
+  deleteCrmOrder: (id) => http.delete(`/admin/crm/orders/${id}/`),
+  importCrmExcel: (file) => {
+    const data = new FormData()
+    data.append('file', file, file.name)
+    return http.post('/admin/crm/orders/import/', data, { timeout: 120000 })
+  },
   companyItems: (params = {}) => http.get('/admin/company-items/', { params: { page_size: 100, ...params } }),
   companyItem: (id) => http.get(`/admin/company-items/${id}/`),
   createCompanyItem: (data) => http.post('/admin/company-items/', data),
   updateCompanyItem: (id, data) => http.patch(`/admin/company-items/${id}/`, data),
   createAttachmentUploadIntent: (data) => http.post('/admin/attachments/upload-intents/', data),
-  completeAttachmentUpload: (id) => http.post(`/admin/attachments/${id}/complete/`),
+  completeAttachmentUpload: (id) => http.post(`/admin/attachments/${id}/complete/`, null, { timeout: 12000 }),
   attachmentDownloadUrl: (id) => http.get(`/admin/attachments/${id}/download-url/`),
   publishCompanyItem: (id, data = {}) => http.post(`/admin/company-items/${id}/publish/`, data),
   offlineCompanyItem: (id, data = {}) => http.post(`/admin/company-items/${id}/offline/`, data),

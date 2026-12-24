@@ -14,6 +14,10 @@ COS 基础设施前置已完成。新的业务附件表由 `attachments/0001_ini
 
 `content_company_item` 保存标题、摘要、正文、`draft/published/offline` 状态、手动顺序、发布人与发布/下线时间及最近一次下线原因（重新发布时清空），索引 `(status, sort_order)`；发布上限 10 条由服务层在事务内校验（SQLite 下靠单写入者，MySQL 下对已发布行加锁）。旧表 `content_company_item_attachment` 保留为迁移来源，原管理端本地 multipart 路由已退役；Web 事项附件改由统一 COS 附件元数据和 `attachments_companyitemattachmentlink` 关联。任务定义和每次成果提交分别通过独立关联表保存附件，不把文件二进制放入数据库。详情接口只返回文件元数据，签名下载地址按次授权生成。`home_personal_focus_task` 保存用户自选的任务顺序，`(user_id, task_id)` 与 `(user_id, sort_order)` 唯一；`home_personal_focus_state` 以一对一保存首次预填时间。首页其余三个面板直接读取 `content_company_item`、`tasks_task` 与 `logs_daily_log`，不另建摘要表；`AdminAuditLog.module` 扩展 `company_items` 记录事项创建、编辑、发布、下线、排序与附件操作。管理端事项接口写审计，App 端全部只读。
 
+## 需求 10 / 员工劳动合同档案（Issue #69）
+
+合同元数据保存在关系数据库，文件仍使用现有私有 COS。合同记录与员工账号分离；续签建立新合同记录，旧合同记录和文件保留。当前合同状态和 14 天到期红点由有效日期及后续续签记录即时计算，不在数据库保存可变的 `is_current` 或状态字段。文件替换时，新文件校验并关联成功后，移除旧文件关联并删除旧 COS 对象；失败时保留原文件。完整页面和业务规则见 [`docs/requirements/10-employee-contract-management.md`](../requirements/10-employee-contract-management.md)。
+
 ## Issue #8 已落地数据模型：个人每日事项
 
 `home_personaldailyitem` 由 `home/0002_homepersonaldailyitem` 创建，是员工本人创建的个人备忘录，独立于 `tasks_task`、`logs_daily_log`、标签关系表和操作审计表。每条记录保存标题、包含首尾日期的起止范围、选填说明和从标签系统十色调色板中选择的颜色。数据库约束保证结束日不早于开始日且颜色属于预设色板；按 `(owner_id, start_date)` 和 `(owner_id, end_date)` 建索引。创建、编辑、拖动和删除均不生成 App 或 Web 审计记录。首页通过该表按当前用户和业务时区的今天日期读取最多五条摘要；个人月历按可见日期范围读取所有相交事项。
@@ -42,7 +46,7 @@ Issue #15（Issue2）已落地：部门/团队 `is_active` 启停（停用前校
 
 > 维护说明：由项目统筹与后端同学共同维护，作为数据库设计的持续文档。本文描述逻辑模型，字段、类型、索引及历史策略可随实现和需求协商调整。  
 > 当前后端使用 SQLite 开发；下表按 Django ORM 可实现、未来可迁移 MySQL 的关系模型设计。  
-> 依据：`docs/requirements/01` 至 `09`。数据库设计与最新确认的需求保持一致。
+> 依据：`docs/requirements/01` 至 `10`。数据库设计与最新确认的需求保持一致；尚未实现的模型会单独标记。
 
 ## 功能 11（Issue #48）数据模型：多位平等负责人
 
@@ -106,11 +110,15 @@ erDiagram
   USER ||--o| PERSONAL_FOCUS_STATE : initializes
   USER ||--o{ PERSONAL_DAILY_ITEM : owns
   COMPANY_ITEM ||--o{ COMPANY_ITEM_ATTACHMENT : includes
+  USER ||--o{ EMPLOYEE_CONTRACT : employee
+  EMPLOYEE_CONTRACT ||--|{ EMPLOYEE_CONTRACT_FILE : contains
+  BUSINESS_ATTACHMENT ||--o| EMPLOYEE_CONTRACT_FILE : linked_as
   USER ||--o{ ADMIN_AUDIT_LOG : acts
   USER ||--o{ AI_CONVERSATION : owns
   AI_CONVERSATION ||--o{ AI_MESSAGE : contains
+  AI_CONVERSATION ||--o{ AI_ATTACHMENT : contains
+  AI_MESSAGE o|--o{ AI_ATTACHMENT : attaches
   USER ||--o{ AI_CONSENT_RECORD : consents
-  USER ||--o{ MBTI_RESULT : owns
 ```
 
 图中 `USER` 是业务用户的逻辑实体；管理员是否复用同一 Django 用户表仍待定。若采用独立管理员表，`ADMIN_AUDIT_LOG.actor_id` 应改为指向管理员表，不能混用身份。
@@ -465,14 +473,14 @@ Issue2 已调整用户角色/组织约束，使负责人撤销或停用后的过
 |---|---|---|
 | `id` | 主键 | 审计记录 ID |
 | `actor_id` | 管理员外键 | 执行管理操作的账号 |
-| `module` | 字符串/枚举 | `users`、`organization`、`company_items` 等 |
+| `module` | 字符串/枚举 | 已有 `users`、`organization`、`company_items` 等；员工合同使用 `employee_contracts` |
 | `action` | 字符串 | 创建、修改、停用、发布等 |
 | `object_type`, `object_id` | 字符串 | 被操作对象类型和 ID |
 | `result` | 枚举 | `success` / `failure` |
 | `before_data`, `after_data` | JSON，可空 | 变更前后摘要；敏感字段必须脱敏 |
 | `created_at` | 时间 | 操作时间 |
 
-只记录 Web 管理端组织/账号/事项等操作；Issue5 公司重要事项管理操作也写入该表，`module` 扩展支持 `company_items`。不在此表中保存密码、令牌、AI 私密对话正文或完整日志正文。员工在 App 的任务、日志等操作使用下方独立的 `app_operation_audit_log`。按时间/管理员/模块索引；不与员工 App 操作记录混用。
+记录 Web 管理端组织/账号/事项等操作；Issue5 公司重要事项管理操作也写入该表，`module` 扩展支持 `company_items`。员工合同功能使用 `employee_contracts` 模块。不在此表中保存密码、令牌、AI 私密对话正文或完整日志正文。员工在 App 的任务、日志等操作使用下方独立的 `app_operation_audit_log`。按时间/管理员/模块索引；不与员工 App 操作记录混用。
 
 #### `app_operation_audit_log`（Issue #30 已实现，迁移 `accounts.0013_appoperationauditlog`）
 
@@ -495,25 +503,113 @@ Issue2 已调整用户角色/组织约束，使负责人撤销或停用后的过
 
 该表只保存成功登录和成功的核心 App 写操作；失败操作、只读访问、个人重点排序和通知已读不写入。审计按字段白名单记录任务、日志、进度、验收和评论等业务值的修改前后值。日志回复的审计保存 `reply_to_id` 与操作时目标作者名称；本人删评审计保存删除前正文及 `is_deleted`、`deleted_at` 结果。标签关联的 `tag_ids` 数组按关联顺序保存 `{id, name}`；任务负责人集合 `assignee_ids` 保存 `[{id, display_name}]`，名称均为操作时快照。旧记录的数字标签或员工 ID 由详情 API 尽可能从保留记录解析。不得保存密码、完整身份证号、认证令牌或头像二进制；密码、身份证号等敏感变更最多记录字段名。操作者姓名、职位和部门/团队名称使用操作时快照，避免后续个人资料或组织调整改写历史展示。审计行通过应用 API 只读，不提供修改或删除操作；Web 管理端分页查询时默认按 `created_at` 倒序，详情接口才返回 `before_data`/`after_data`。审计写入在 App 写操作的同一事务中完成，写入失败时业务变更一起回滚。不新增任务或日志的常规 Web 浏览接口，也不提供一键恢复。留存期限待确认，MVP 不自动清理。
 
-#### `ai_consent_record`
+#### AI 助手四张表（Issue #65 后端已实现，迁移 `ai.0001_initial`）
+
+AI 助手使用独立命名空间的四张表，不复用业务附件关联，也不与任务、日志、组织或员工数据建立任何外键关系。
+
+##### `ai_consent_record`
 
 | 字段 | 类型 / 约束 | 说明 |
 |---|---|---|
 | `id` | 主键 | 授权记录 ID |
-| `user_id` | 用户外键 | 用户 |
-| `policy_version` | 字符串 | 同意的数据处理说明版本 |
+| `user_id` | 用户外键，CASCADE | 同意的业务用户 |
+| `policy_version` | 字符串(16) | 同意的数据处理说明版本，当前 `AI_CONSENT_POLICY_VERSION` |
 | `consented_at` | 时间 | 明确同意时间 |
-| `withdrawn_at` | 可空时间 | 撤回授权时间（撤回流程待确定） |
 
-#### `ai_conversation` 与 `ai_message`
+唯一约束 `(user_id, policy_version)` 保证同一版本只记录一次；按 `(user_id, consented_at)` 建索引。后端每次发送消息、重新生成和申请附件上传前都校验当前版本是否存在同意记录，缺失时返回 `403 ai_consent_required`，既不落库消息也不调用模型。撤回授权流程未实现，不设 `withdrawn_at`。
 
-`ai_conversation` 保存 `id`、`user_id`、`type`（`work`/`treehole`）、`title`、`created_at`、`updated_at`、`deleted_at`（或直接级联物理删除）。`ai_message` 保存 `id`、`conversation_id`、`role`（`user`/`assistant`/`system`）、`content`、`status`、`created_at`。会话按用户隔离；树洞与工作助手不能共享上下文；删除会话后消息不再可查询或提供给后续模型上下文。具体合规留存与软/硬删除需确认。
+##### `ai_conversation`
 
-工作助手如需保存用户明确选择的参考资料，可增加 `ai_conversation_reference(conversation_id, resource_type, resource_id)`，仅允许引用该用户自己的任务或已提交日志；不要将业务数据全文重复复制到 AI 表。树洞会话禁止引用业务数据。
+| 字段 | 类型 / 约束 | 说明 |
+|---|---|---|
+| `id` | 主键 | 对话 ID |
+| `owner_id` | 用户外键，CASCADE | 对话归属用户；所有读写按此过滤 |
+| `title` | 可空字符串(120) | 首轮回答后自动生成 |
+| `title_is_edited` | 布尔 | 用户手动改名后为 `true`，自动标题不再覆盖 |
+| `created_at`, `updated_at` | 时间 | `updated_at` 随新消息与改名刷新，用于列表倒序 |
 
-#### `ai_mbti_result`
+按 `(owner_id, -updated_at)` 建索引。删除对话为物理删除：消息级联删除，附件行保留用于 COS 清理（见下）。
 
-保存 `id`、`user_id`（唯一，保证只保留最新结果）、`questionnaire_version`、`answers_json`、`result_code`、`completed_at`。重测更新最新记录。结果仅本人可见，不向上级或管理员提供查询接口。轻量问答题目和计分配置是否需要独立题库表待定；首版可配置在代码/版本化数据中。
+##### `ai_message`
+
+| 字段 | 类型 / 约束 | 说明 |
+|---|---|---|
+| `id` | 主键 | 消息 ID |
+| `conversation_id` | 外键，CASCADE | 所属对话 |
+| `role` | 枚举 | `user` / `assistant` |
+| `content` | 文本 | 用户正文或模型回答；生成中会增量落库 |
+| `status` | 枚举 | `generating` / `completed` / `failed` / `stopped` |
+| `reply_to_id` | 可空自关联 | 助手消息回答的那条用户消息 |
+| `regenerated_from_id` | 可空自关联 | 重新生成时指向被替代的旧回答，旧回答保留 |
+| `model_name` | 字符串(64) | 实际使用的模型标识 |
+| `error_message` | 字符串(300) | 失败或停止原因，用于 App 展示 |
+| `created_at`, `updated_at` | 时间 | 生成期间 `updated_at` 随增量内容刷新 |
+
+按 `(conversation_id, created_at)` 与 `(conversation_id, role)` 建索引。上下文只读取同一对话内 `completed`/`stopped` 且有内容的消息，按条数与字符预算裁剪。
+
+##### `ai_attachment`
+
+| 字段 | 类型 / 约束 | 说明 |
+|---|---|---|
+| `id` | 主键 | 附件 ID |
+| `uploader_id` | 用户外键，PROTECT | 上传者；不可越权引用他人附件 |
+| `conversation_id` | 可空外键，SET_NULL | 所属对话；删除对话时置空以便继续清理 |
+| `message_id` | 可空外键，SET_NULL | 关联的用户消息 |
+| `object_key` | 唯一字符串(512) | 私有 COS 对象键，格式 `ai-attachments/<uuid>` |
+| `original_name`, `mime_type`, `size_bytes` | 字符串 / 整数 | 展示元数据与服务端校验依据 |
+| `status` | 枚举 | `pending` / `ready` / `linked` / `delete_pending` |
+| `intent_expires_at` | 可空时间 | 上传地址有效期 |
+| `orphan_expires_at` | 可空时间 | 未关联附件的保留截止时间 |
+| `uploaded_at` | 可空时间 | 完成确认时间 |
+| `deepseek_file_id` | 字符串(120) | 服务商 Files API 临时引用（`file-api-…`），对话中以 file 内容块使用 |
+| `deepseek_file_expires_at` | 可空时间 | 服务商 `expires_at`；到期或请求被拒时从 COS 原件重新上传 |
+| `delete_attempts`, `last_delete_error` | 整数 / 字符串 | COS 删除重试计数与最后一次错误 |
+
+按 `(status, orphan_expires_at)`、`(uploader_id, status)`、`(message_id, created_at)` 建索引。COS 原件是 Pandora 保存的副本；DeepSeek 文件 ID 只是可过期的临时引用，不能替代原件。
+
+##### 生命周期与清理
+
+- 上传：`pending`（已签发短时 PUT）→ 后端 COS `HEAD` 核对大小与 MIME → `ready`。
+- 发送：`ready` → 绑定用户消息 → `linked`，同时清空 `orphan_expires_at`。
+- 删除对话：关联附件批量置为 `delete_pending`，`conversation_id`/`message_id` 置空，随后删除对话与消息。
+- 清理：`cleanup_ai_attachments` 把超期未关联（`pending`/`ready` 且 `orphan_expires_at` 已过）的附件入队，并重试 `delete_pending` 的 COS 删除；失败保留行并累计 `delete_attempts`，可重复执行。
+
+### 3.7 员工劳动合同档案（需求 10）
+
+数据库迁移为 `accounts/0014_employee_contracts` 和 `attachments/0002_employee_contracts`。劳动合同属于员工账号的独立档案；合同文件继续使用 `attachments_businessattachment` 的私有 COS 对象和元数据，再通过单独的合同文件关联表授权读取。不能把合同误当成事件纪、任务或成果提交的附件，也不能复用这些业务对象的可见性规则。
+
+#### `accounts_employeecontract`
+
+| 字段 | 类型 / 约束 | 说明 |
+|---|---|---|
+| `id` | 主键 | 合同记录 ID |
+| `employee_id` | `accounts_user` 外键，PROTECT | 所属业务员工；后端校验账号类型为 `business` |
+| `signed_date` | 日期，必填 | 线下签订日期 |
+| `start_date` | 日期，必填 | 合同生效日期 |
+| `end_date` | 日期，必填 | 合同约定结束日期；需满足 `start_date <= end_date` |
+| `created_by_id`, `updated_by_id` | 管理员外键 | 创建和最近修改合同档案的管理员 |
+| `created_at`, `updated_at` | 时间 | 档案创建及最近修改时间 |
+
+合同记录不存储 `status`、`is_current` 或到期红点。读取时以 `Asia/Shanghai` 当前日期和有效日期即时派生「有合同」「待生效」「已失效」或「未签订」：优先显示当前有效合同；无当前合同但有未来开始的合同则为待生效；只有历史合同则为已失效；没有记录则为未签订。员工列表中的 `contract_summary.expiring_soon` 同样由服务端实时计算。只有结束日期晚于当前合同的后续合同才关闭当前合同的到期提醒。合同没有硬删除接口；续签新建记录，旧记录保留为历史。
+
+员工录入时可以不附带合同；如提交可选的首份合同，后端在同一数据库事务中创建员工、`EmployeeContract`、文件关联和相关审计记录。选择主文件进行 OCR 时，Web 通过 multipart 将本地文件直接发送给后端；识别过程不访问 COS、不创建 `BusinessAttachment` 记录或其他持久化文件数据。合同 OCR 由后端调用 DeepSeek OCR API，再将 OCR 文本交给 DeepSeek 模型抽取固定字段；识别结果仅用于表单填充和身份差异检查，不增加 OCR 正文或结果持久化字段，也不写入普通应用日志。文件仅在最终保存员工/合同表单时上传 COS，员工和合同仍分别使用各自的权威字段存储管理员确认后的最终值。
+
+#### `attachments_employeecontractattachmentlink`
+
+| 字段 | 类型 / 约束 | 说明 |
+|---|---|---|
+| `id` | 主键 | 文件关联 ID |
+| `contract_id` | `accounts_employeecontract` 外键，PROTECT | 所属合同档案 |
+| `attachment_id` | `attachments_businessattachment` 外键，唯一 | 私有 COS 文件元数据对象，使用 PROTECT。用途为 `employee_contract`，通过校验后从 `ready` 进入 `linked` |
+| `role` | 枚举 | `main`（主合同）或 `supplement`（补充材料） |
+| `sort_order` | 非负整数 | 抽屉内的文件显示顺序 |
+| `created_at` | 时间 | 文件关联时间 |
+
+每份合同必须且只能关联一个 `main` 文件；补充文件可选，合同总文件数最多 10 个。数据库通过唯一约束避免同一附件被重复关联或用于多条合同；数据库约束每条合同最多一份主文件，事务服务层保证必有主文件和最多十份文件。文件用途 `employee_contract` 由 Web 管理员发起上传，不开放 App 端合同上传或读取。
+
+替换或移除文件时，先验证变更并在事务中切换文件关联；切换成功后删除旧对象。移除关联时将旧对象标记为 `delete_pending`，提交后尝试删除。上传地址尚未过期的文件以及删除失败的对象由清理命令后续处理；新文件上传或校验失败时保留当前关联。合同文件内容不进入数据库。
+
+`AdminAuditLog.module` 使用 `employee_contracts`，记录合同登记、续签和编辑的管理员、员工、操作类型及日期/文件元数据变更；不保存文件内容、COS 密钥或短时签名地址。合同表按 `(employee_id, start_date)` 和 `(employee_id, end_date)` 建索引，便于读取员工合同时间线和计算当前状态。
 
 ## 4. 工作视图动态的存储方式
 
@@ -549,7 +645,8 @@ Issue #29 的后端实现直接查询现有 `tasks_task`、`tasks_taskchangehist
 - 个人重点（旧功能）：`(user_id, sort_order)` 索引、`(user_id, task_id)` 唯一；每日事项：`(owner_id, start_date)`、`(owner_id, end_date)`，按请求日期范围查询闭区间相交记录。
 - 公司事项：`(status, sort_order)`；发布上限 10 由事务/服务层校验，不能只依赖单行约束。
 - Web 管理员操作记录：`(created_at, id)`、`(actor_id, created_at)`、`(module, created_at)`；员工 App 操作记录：`(created_at, id)`、`(actor_id, created_at)`、`(module, created_at)`、`(object_type, object_id, created_at)`。
-- JSON 字段只用于确有动态结构的数据（审计快照、问卷答案），核心业务查询字段应保持关系列。
+- JSON 字段只用于确有动态结构的数据（如审计快照），核心业务查询字段应保持关系列。
+- AI 对话按 `(owner_id, -updated_at)` 排序（`ai_conversation_owner_time`），消息按 `(conversation_id, created_at, id)` 读取（`ai_message_conv_time`、`ai_message_conv_role`），附件按 `(uploader_id, status)`、`(status, orphan_expires_at)`、`(message_id, created_at)` 校验与清理（`ai_attachment_owner_state`、`ai_attachment_orphan`、`ai_attachment_message`）。
 - 对 `User`、组织、已引用审计对象采用停用或保护删除；对个人 AI 会话的删除按隐私和留存政策另行设计。
 
 ## 6. 尚待确认
@@ -558,8 +655,156 @@ Issue #29 的后端实现直接查询现有 `tasks_task`、`tasks_taskchangehist
 2. 组织调动后任务/日志授权按当前组织树还是创建时快照；是否需要组织调动历史表。
 3. 月视图历史状态是否只需还原完成态，还是还需还原标题、截止日期等字段历史。
 4. 管理员及员工 App 操作审计快照的保留期限、可记录的敏感业务字段白名单与脱敏细则；AI 对话/授权数据的删除和供应商留存策略。
-5. MBTI 题目、计分、结果保存最小化要求；业务数据在 SQLite 到 MySQL 迁移时的字符集、主键策略和迁移窗口。
+5. AI 对话/附件的站内保留期限、删除策略和供应商侧留存规则；业务数据在 SQLite 到 MySQL 迁移时的字符集、主键策略和迁移窗口。
+6. 员工劳动合同提前解除后的登记方式和状态规则；当前按需归档、续签和到期提示设计，详见需求 10。
 
 ## 7. 实施顺序建议
 
-先冻结 `User` 与组织归属模型，再建立任务、审批、进展、提交、变更历史和通知记录；日志模块完成后，首页面板复用任务、日志和公司事项的权威数据。需求 09 的每日事项使用独立用户归属表，不复用旧个人重点关系，也不写审计；旧个人重点数据及接口在兼容期保留，清理前另行评估。AI、附件和完整历史月视图可按各自需求确认结果后再补。
+先冻结 `User` 与组织归属模型，再建立任务、审批、进展、提交、变更历史和通知记录；日志模块完成后，首页面板复用任务、日志和公司事项的权威数据。需求 09 的每日事项使用独立用户归属表，不复用旧个人重点关系，也不写审计；旧个人重点数据及接口在兼容期保留，清理前另行评估。需求 10 的员工合同档案依赖员工账号和私有 COS 附件能力，只面向 Web 管理端；AI、附件和完整历史月视图可按各自需求确认结果后再补。
+
+## CRM 客户、订单、线下业务与跟进记录（OpenSpec `crm-manual-customers-followups`、`crm-authorization`）
+
+CRM 客户是 CRM 内部客户档案，不是 Pandora 的 `accounts_user` 员工账号。`apps.crm` 现已区分商城 Excel 与 App 手工客户/订单来源，并保存客户跟进记录；下述结构对应当前实现。
+
+### 实体关系
+
+```text
+crm_customer 1 ─── * crm_online_order
+crm_customer * ─── * crm_offline_business
+crm_offline_business 1 ─── * crm_offline_business_customer（逐客户数量、金额、备注）
+crm_offline_business 1 ─── 1 accounts_user（主要负责人）
+crm_offline_business * ─── * accounts_user（参与员工，经参与关系表）
+crm_customer 1 ─── * crm_customer_followup * ─── 1 accounts_user（创建人）
+```
+
+### `crm_customer`（基线表；本轮需扩展）
+
+| 字段 | 类型 / 约束 | 说明 |
+|---|---|---|
+| `id` | `BIGINT` 主键 | CRM 客户主键；不关联员工账号 ID |
+| `source` | 枚举，新增 | 客户来源：`mall_import` 或 `app_manual`；Web 客户查询只返回 `mall_import` |
+| `mall_username` | `VARCHAR(150)`，可空、唯一 | Excel 的“用户名称”；商城客户的唯一匹配键；App 手工客户可为空 |
+| `manual_display_name` | `VARCHAR(100)`，按来源约束 | App 手工档案必填的姓名／称呼；商城导入档案为空；响应显示名称在实名和商城用户名都不存在时使用此字段 |
+| `contact_phone` | `VARCHAR(50)`，可空 | App 手工档案的联系电话；不设唯一约束 |
+| `profile_note` | 文本，可空 | App 手工档案备注 |
+| `real_name` | `VARCHAR(100)`，可空 | Excel “会员备注”；用于实名和客户显示名 |
+| `member_expires_on` | `DATE`，可空 | Excel 会员到期日；当日仍有效 |
+| `member_saved_amount` | `DECIMAL(12,2)`，可空，非负 | 会员权益已省金额 |
+| `member_activity_count` | `INT`，可空，非负 | 活动参与次数 |
+| `member_unwon_count` | `INT`，可空，非负 | 未中奖次数 |
+| `profile_imported_at` | 可空时间 | 最近一次同步商城资料的时间；App 手工档案为空 |
+| `created_at`, `updated_at` | 时间 | 创建及最近更新 |
+
+不单独持久化普通用户/会员及有效/过期状态。商城会员状态仍由会员资料和有效期推导，但不作为 App 线下业务客户关联条件。`source` 用于区分档案来源和 Web 可见范围；`mall_username` 对商城导入档案必须非空且唯一，对 App 手工档案允许为空。App 手工档案要求 `manual_display_name` 非空，`contact_phone`、`profile_note` 可空。显示名称优先级为商城实名、商城用户名、手工姓名／称呼。Excel 只按商城用户名匹配 `mall_import` 档案；同一自然人后续出现在另一来源时保留独立客户记录，不跨来源匹配、关联或合并。会员资料导入仍逐字段应用非空值，空白列保留原值，数字 `0` 为有效值。
+
+### `crm_online_order`（已实现）
+
+| 字段 | 类型 / 约束 | 说明 |
+|---|---|---|
+| `id` | `BIGINT` 主键 | 内部序号；App 手工录入不接受序号 |
+| `customer_id` | CRM 客户外键，`CASCADE` | 所属 CRM 客户；客户删除时删除其线上订单 |
+| `source` | 枚举，新增 | 订单来源：`mall_import` 或 `app_manual`；Web 只查询商城 Excel 导入订单 |
+| `order_number` | `VARCHAR(128)`，非空、全局唯一 | 商城订单编号及导入去重键 |
+| `transaction_number` | 可空字符串 | 交易单号 |
+| `goods_info` | 文本，非空 | 商品信息 |
+| `order_amount`, `paid_amount` | `DECIMAL(12,2)`，非空，非负 | 订单金额与实付金额 |
+| `order_status` | `VARCHAR(100)`，非空 | 保存商城订单状态原文并直接展示；`正常/其它状态`仅作为筛选分组 |
+| `payment_status` | `VARCHAR(100)`，非空 | 保存商城支付状态原文并直接展示；`已支付/未支付`仅作为筛选分组 |
+| `ordered_at` | 带时区时间，非空 | 下单时间 |
+| `recipient_name`, `recipient_phone`, `shipping_address` | 可空字符串/文本 | 收货人、收件手机号和收货地址；手机号可用于客户搜索 |
+| `courier_company`, `tracking_number` | 可空字符串 | 快递公司及快递单号 |
+| `created_by_id` | `accounts_user` 外键，可空，`PROTECT` | App 手工创建订单的员工；Excel 导入订单和无法追溯创建者的历史订单为空 |
+| `created_at`, `updated_at` | 时间 | 创建及最近更新 |
+
+从 Excel 导入和 App 手工录入共享订单表并记录来源。订单按客户外键级联删除。订单编号全局唯一；若 Excel 行与已有 App 手工订单撞号，该导入行作为行级冲突返回并跳过，已有订单及客户归属不变。同一 Excel 文件内重复规则和状态原文存储规则继续适用。历史 App 手工订单由迁移根据 CRM 订单创建审计记录回填来源及可确认的 `created_by_id`；无法匹配创建审计的历史订单创建者留空。
+
+### `crm_offline_business`（已实现）
+
+| 字段 | 类型 / 约束 | 说明 |
+|---|---|---|
+| `id` | `BIGINT` 主键 | 线下业务/活动记录 |
+| `business_type` | 枚举 | `performance_ticket`、`private_banquet`、`enterprise_visit`、`salon`、`other` |
+| `entry_source` | 枚举，非空，默认 `business_list` | `business_list` 或 `customer_profile`；由创建 API 路径决定，创建后只读。旧记录默认视为 `business_list` |
+| `name` | `VARCHAR(200)`，非空 | 业务/活动名称 |
+| `occurred_at` | 带时区时间，非空 | 活动发生时间 |
+| `primary_responsible_id` | `accounts_user` 外键，`PROTECT` | 一名主要负责人；必须为有效业务员工 |
+| `description` | 文本，可空 | 共用业务说明 |
+| `created_by_id` | `accounts_user` 外键，可空，`PROTECT` | 创建该线下业务的 App 员工；无法追溯创建者的历史业务为空 |
+| `created_at`, `updated_at` | 时间 | 创建及最近更新 |
+
+不保存活动“收款状态”，不按业务类型新增专属字段。`customer_profile` 来源业务始终固定关联创建时的客户；`business_list` 来源业务可由全局 CRM 权限在编辑时增删关联客户。App 创建时写入当前员工 `created_by_id`；迁移可依据明确的 `offline_business` 创建审计回填可确认的历史创建者，其余留空。负责人和参与者仅关联线下业务，不关联商城订单或客户主档。
+
+### `crm_offline_business_customer`（已实现）
+
+| 字段 | 类型 / 约束 | 说明 |
+|---|---|---|
+| `id` | `BIGINT` 主键 | 客户业务明细 ID |
+| `business_id` | 业务外键，`CASCADE` | 共享线下业务 |
+| `customer_id` | 客户外键，`CASCADE` | 关联客户 |
+| `quantity` | 正整数 | 该客户的数量/人数 |
+| `amount` | `DECIMAL(12,2)`，非空，非负 | 该客户交易金额；0 合法 |
+| `note` | 文本，可空 | 该客户独有备注 |
+| `created_at`, `updated_at` | 时间 | 创建及最近更新 |
+
+数据库增加 `UNIQUE(business_id, customer_id)`。一个业务记录共享负责人、参与员工和活动信息；每位客户保存各自数量/人数、金额和备注。创建关联时不校验客户的商城来源、实名或会员状态。
+
+### `crm_offline_business_participant`（已实现）
+
+通过员工参与关系表保存多位参与员工，字段为 `id`、`business_id`、`user_id`、`created_at`，并增加 `UNIQUE(business_id, user_id)`。员工引用现有 `accounts_user`（`PROTECT`）；仅允许新增启用的业务账号。删除业务时级联删除参与关系；员工停用不删除其历史参与关系。
+
+### `crm_customer_followup`（本轮新增）
+
+| 字段 | 类型 / 约束 | 说明 |
+|---|---|---|
+| `id` | `BIGINT` 主键 | 跟进记录 ID |
+| `customer_id` | CRM 客户外键，`CASCADE` | 所属客户；删除客户时删除其跟进记录 |
+| `title` | `VARCHAR(200)`，非空 | 跟进标题 |
+| `followed_up_at` | 带时区时间，非空 | 跟进发生时间 |
+| `content` | 文本，非空 | 跟进正文 |
+| `association_note` | 文本，可空 | 活动或背景说明；纯文本，不关联线下业务外键 |
+| `created_by_id` | `accounts_user` 外键，`PROTECT` | 跟进员工；服务端从当前认证账号写入，不接受客户端指定 |
+| `created_at` | 时间 | 系统记录创建时间 |
+| `updated_at` | 时间 | 最近编辑时间；编辑记录时更新，不改变 `created_by_id` |
+
+跟进记录由服务端从认证 App 账号设置 `created_by_id`，客户端不可指定或改写。创始人及获全局 CRM 权限的员工可编辑或永久删除任意跟进记录；单客户授权员工只能编辑或删除本人创建且属于当前授权客户的记录。App 删除前要求二次确认。列表按跟进时间倒序并以 ID 稳定排序；`customer_id`、`followed_up_at` 建立查询索引。
+
+### `crm_authorization`（已实现：OpenSpec `crm-authorization`）
+
+| 字段 | 类型 / 约束 | 说明 |
+|---|---|---|
+| `id` | `BIGINT` 主键 | CRM 授权记录 ID |
+| `employee_id` | `accounts_user` 外键，`PROTECT` | 被授权的员工 |
+| `scope` | 枚举，非空 | `global`（全部 CRM）或 `customer`（一个客户） |
+| `customer_id` | CRM 客户外键，可空，`CASCADE` | 单客户授权目标；全局授权为空 |
+| `starts_at`, `ends_at` | 带时区时间，可空 | 全局授权为空；单客户授权必填，按 `Asia/Shanghai` `[starts_at, ends_at)` 生效 |
+| `granted_by_id` | `accounts_user` 外键，`PROTECT` | 执行授权的创始人；只由服务端设置 |
+| `created_at` | 时间 | 授权创建时间 |
+
+数据库约束要求：全局授权不得带客户和生效/结束时间；单客户授权必须指向一个客户且 `ends_at > starts_at`。同一员工最多有一条全局授权。服务端拒绝同员工同客户的重叠授权时间段。每次请求都按当前时间校验有效期；到期后立即拒绝访问，并在用户 CRM 请求时删除过期授权；可另行定期运行 `python manage.py cleanup_crm_authorizations` 清理未活跃员工的过期行。创始人授权列表包含尚未到期的全局、有效及未来授权，并标记未来授权为待生效。创始人手动撤销时立即删除授权记录。全局授权没有结束时间，直到创始人撤销。该表不是通用角色/权限系统，不影响 CRM 以外模块。
+
+### 索引与删除行为
+
+- `crm_customer.source`：用于按来源隔离 Web 数据；`mall_username` 可空唯一；`real_name` 使用适合客户搜索的普通索引；会员有效期字段建立筛选索引。
+- `crm_online_order.order_number`：唯一索引；`customer_id`、`ordered_at`、`order_status`、`payment_status` 建立列表查询索引。商品描述、交易单号和收件手机号按实际 MySQL 版本选用前缀索引或受控查询；不假设全文索引配置。
+- `crm_online_order.source`：用于 Web 仅返回商城导入订单；结合 `customer_id` 和来源索引优化客户详情查询。
+- `crm_offline_business.occurred_at`、`business_type`、`primary_responsible_id` 建立列表筛选索引。
+- `crm_offline_business_customer` 分别索引 `customer_id`、`business_id`，并保持业务/客户组合唯一。
+- `crm_customer_followup` 为 `customer_id`、`followed_up_at` 建立组合查询索引。
+- `crm_authorization` 为 `(employee_id, scope)`、`(employee_id, customer_id)`、`ends_at` 建立索引；`crm_online_order.created_by_id` 与 `crm_offline_business.created_by_id` 建立用于创建者校验的索引。
+- 删除客户对 `mall_import` 和 `app_manual` 档案采用相同的事务物理删除规则：删除客户、全部来源的线上订单、跟进记录和逐客户线下业务关系。线下业务模块在同一事务内锁定相关业务并清理已无客户关联的业务；仍有其他客户关系的共享业务保留。Web 管理端和 App 危险区都必须在执行前明确提示级联影响。
+- 删除整条线下业务使用事务删除业务、全部客户明细及参与关系。删除确认展示受影响客户数。
+- 不新增 CRM 导入批次表；行错误在导入响应中即时返回。后续若需要导入历史审计或重新下载结果，再另行扩展。
+
+### 事务、导入和权限边界
+
+- 只读流式解析 `.xlsx` 工作簿并在写入前完成结构检查；单次最多 50,000 条非空数据行，超限时整份文件拒绝。文件默认上限 100 MiB，由 `CRM_IMPORT_MAX_FILE_BYTES` 覆盖；后端改动该上限时需同步 Web 客户端和生产入口反向代理限制。
+- 每个有效 Excel 行以事务更新客户商城资料及对应订单；无效行不写入并在响应中按 Excel 行号报告。无法解析或超出容量的工作簿不得部分写入。
+- 客户资料逐字段以导入的非空值更新；空白列保留已有值，`0` 按有效值处理。导入不删除新文件中未出现的历史订单。商城用户名变更不自动合并客户。
+- 新线下业务及所有客户明细应在同一事务中创建；客户来源、实名和会员有效期不作为关联门槛。
+- 新增客户档案时标记 `source=app_manual`；商城 Excel 首次导入建立的档案标记 `source=mall_import`。App 手工订单标记 `source=app_manual`，Web 只查询 `mall_import` 客户及订单。
+- 新建跟进记录时，客户 ID、跟进员工 ID 和记录正文在同一事务校验/保存；跟进员工从认证上下文取得。`association_note` 不解析为线下业务 ID。
+- Web 接口使用当前管理员账号和授权规则，不受 App CRM 授权变化影响。App 创始人始终拥有全局 CRM 权限；其他员工需有永久全局授权或在有效期内的单客户授权。全局授权员工可执行全 CRM CRUD；单客户授权按目标客户限制查询和创建，并要求订单、业务、跟进记录的 `created_by_id` 等于当前员工才可编辑/删除。单客户员工无法编辑或删除客户档案，也不能创建或维护多客户业务；共享业务响应不得返回其无权查看的其他客户身份和明细。无有效授权时 App CRM 请求返回 `403`，客户范围外资源按不可见资源处理。
+- App 手工创建的线上订单与线下业务在创建时写入当前认证员工的 `created_by_id`；Excel 导入订单、旧订单和旧业务在无法可靠还原创建人时留空。空创建者记录对单客户权限员工只读；创始人和全局授权员工仍可维护。客户档案删除只允许创始人和全局授权员工。
+- CRM 授权管理 API 仅创始人可用。全局授权永久有效，单客户授权需要员工、客户、开始时间和结束时间；结束时间到达后立即失效并在 CRM 请求时删除，另提供管理命令供定期清理。撤销全局或单客户授权立即停止依赖该授权的访问；即使记录创建者仍相同，授权失效后也不能继续基于已失效授权编辑或删除记录。
+- CRM 客户 ID 与员工 `User.id` 使用不同实体及外键，避免把客户误当作系统账号。
+- CRM 不引入新的审计留存策略。Web 管理操作与 App 操作按现有适用审计机制处理。线下业务写入和审计同事务提交，App 审计记录操作、业务 ID 和字段名。客户手机号、地址、完整导入行及客户明细内容不写入线下业务操作审计。

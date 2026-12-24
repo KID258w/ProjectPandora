@@ -1,3 +1,5 @@
+> **暂缓（2026-12-10）：** 当前 AI 地图一期不实施此 change；除非产品范围重新确认，否则不要开始或勾选以下任务。详情见 `proposal.md`。
+
 ## 1. Assessment content and data
 
 - [ ] 1.1 Confirm and document the lightweight self-exploration question set, question count, preference calculation rules, and result copy before implementation; ensure no unsupported standardized or diagnostic claims.

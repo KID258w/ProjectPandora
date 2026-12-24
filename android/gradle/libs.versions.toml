@@ -14,6 +14,7 @@ navigationCompose = "2.10.2"
 retrofit = "3.0.0"
 okhttp = "5.3.0"
 emasPush = "4.0.1"
+markdownRenderer = "0.38.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -41,6 +42,8 @@ emas-third-push = { group = "com.aliyun.ams", name = "alicloud-android-third-pus
 emas-third-push-huawei = { group = "com.aliyun.ams", name = "alicloud-android-third-push-huawei", version.ref = "emasPush" }
 emas-third-push-oppo = { group = "com.aliyun.ams", name = "alicloud-android-third-push-oppo", version.ref = "emasPush" }
 emas-third-push-vivo = { group = "com.aliyun.ams", name = "alicloud-android-third-push-vivo", version.ref = "emasPush" }
+markdown-renderer-android = { group = "com.mikepenz", name = "multiplatform-markdown-renderer-android", version.ref = "markdownRenderer" }
+markdown-renderer-m3 = { group = "com.mikepenz", name = "multiplatform-markdown-renderer-m3", version.ref = "markdownRenderer" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

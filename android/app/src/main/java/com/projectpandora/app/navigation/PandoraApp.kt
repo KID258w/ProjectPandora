@@ -1,7 +1,7 @@
 package com.projectpandora.app.navigation
 
-import android.app.Activity
 import android.net.Uri
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Scaffold
@@ -18,8 +18,15 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.*
 import com.projectpandora.app.BuildConfig
 import com.projectpandora.app.core.network.ApiClient
+import com.projectpandora.app.core.network.data
 import com.projectpandora.app.feature.account.*
+import com.projectpandora.app.feature.ai.ApiAiAssistantRepository
 import com.projectpandora.app.feature.ai.AiMapScreen
+import com.projectpandora.app.feature.crm.CrmScreen
+import com.projectpandora.app.feature.crm.CrmAccess
+import com.projectpandora.app.feature.crm.CrmAuthorizationScreen
+import com.projectpandora.app.feature.crm.CrmRepository
+import com.projectpandora.app.feature.crm.deleteOrThrow
 import com.projectpandora.app.feature.home.HomeScreen
 import com.projectpandora.app.feature.logs.LogsScreen
 import com.projectpandora.app.feature.logs.TagManagementScreen
@@ -32,6 +39,7 @@ import com.projectpandora.app.PandoraPushManager
 import com.projectpandora.app.ui.*
 import com.projectpandora.app.ui.theme.PandoraColors as C
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private object AccountRoute {
     const val LAUNCH = "launch"
@@ -44,6 +52,7 @@ private object AccountRoute {
     const val NOTIFICATIONS = "notifications"
     const val HELP = "help"
     const val TAGS = "tags"
+    const val CRM_AUTHORIZATIONS = "crm-authorizations"
 }
 
 @Composable
@@ -52,12 +61,22 @@ fun PandoraApp(
     accountRepository: AccountRepository? = null,
     openNotificationsRequestId: Int = 0,
 ) {
-    val activity = LocalContext.current as? Activity
+    val activity = LocalActivity.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val context = LocalContext.current.applicationContext
     val tokenStorage = remember(context) { AndroidTokenStorage(context) }
     val preferences = remember(context) { AccountPreferences(context) }
     val businessApi = remember(tokenStorage) { ApiClient.createBusinessApi(tokenStorage) }
+    val crmDeleteApi = remember(tokenStorage) { ApiClient.createCrmDeleteApi(tokenStorage) }
+    val crmRepository = remember(businessApi, crmDeleteApi) { CrmRepository(businessApi, crmDeleteApi::deleteOrThrow) }
+    val aiAssistantRepository = remember(tokenStorage, businessApi, context) {
+        ApiAiAssistantRepository(
+            businessApi = businessApi,
+            streamingApi = ApiClient.createAiStreamingApi(tokenStorage),
+            uploadApi = ApiClient.createAiAttachmentUploadApi(),
+            contentResolver = context.contentResolver,
+        )
+    }
     val repository = remember(accountRepository, tokenStorage) {
         accountRepository ?: ApiAccountRepository(ApiClient.createAppAccountApi(tokenStorage), tokenStorage)
     }
@@ -78,6 +97,9 @@ fun PandoraApp(
     val selectedTab = MainTab.entries.find { it.route == route }
     var hideBottomBar by remember { mutableStateOf(false) }
     val user = model.user
+    var crmAccess by remember(user?.userId) { mutableStateOf(CrmAccess.none(user?.userId)) }
+    val canAccessCrm = user?.let { it.isActive && (it.role == "创始人" || crmAccess.hasAccess) } == true
+    val coroutineScope = rememberCoroutineScope()
     var lastPushUserId by remember { mutableStateOf<Long?>(null) }
     val latestPushUserId by rememberUpdatedState(user?.userId)
     val latestLastPushUserId by rememberUpdatedState(lastPushUserId)
@@ -96,6 +118,24 @@ fun PandoraApp(
         notificationRefreshKey++
         nav.popBackStack()
     }
+    suspend fun refreshCrmAccess() {
+        val currentUser = user ?: return
+        if (!currentUser.isActive) {
+            crmAccess = CrmAccess.none(currentUser.userId)
+            return
+        }
+        if (currentUser.role == "创始人") {
+            crmAccess = CrmAccess.founder(currentUser.userId)
+            return
+        }
+        try {
+            crmAccess = CrmAccess.from(
+                businessApi.get("api/v1/app/crm/access/").data(), currentUser.userId,
+            )
+        } catch (_: Exception) {
+            crmAccess = CrmAccess.none(currentUser.userId)
+        }
+    }
     LaunchedEffect(user, route, model.initializing) {
         if (user != null && route == AccountRoute.LOGIN) {
             resetTo(MainTab.HOME.route)
@@ -105,6 +145,18 @@ fun PandoraApp(
         ) {
             resetTo(AccountRoute.LOGIN)
         }
+    }
+    LaunchedEffect(user?.userId, route) {
+        if (route == MainTab.VIEWS.route || route == AppRoute.CRM) refreshCrmAccess()
+    }
+    DisposableEffect(lifecycleOwner, user?.userId) {
+        if (user != null) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) coroutineScope.launch { refreshCrmAccess() }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        } else onDispose { }
     }
     LaunchedEffect(activity, accountRepository, model.initializing, user?.userId) {
         if (accountRepository == null && activity != null && !model.initializing) {
@@ -170,7 +222,16 @@ fun PandoraApp(
                         onOpenOrganization = { nav.navigate("organization-relationships") },
                         onTask = { id, _ -> nav.navigate("task-center/$id") },
                         memberName = user?.name.orEmpty(),
+                        onOpenCrm = if (canAccessCrm) ({ nav.navigate(AppRoute.CRM) }) else null,
                     )
+                }
+                composable(AppRoute.CRM) {
+                    if (user != null) {
+                        CrmScreen(repo = crmRepository, access = crmAccess, onBack = { nav.popBackStack() })
+                    }
+                }
+                composable(AccountRoute.CRM_AUTHORIZATIONS) {
+                    if (user?.role == "创始人") CrmAuthorizationScreen(crmRepository) { nav.popBackStack() }
                 }
                 composable("member-work-views/{memberId}?name={name}") { entry ->
                     val memberId = entry.arguments?.getString("memberId")?.toLongOrNull()
@@ -235,11 +296,12 @@ fun PandoraApp(
                         )
                     }
                 }
-                composable(MainTab.AI_MAP.route) { AiMapScreen() }
+                composable(MainTab.AI_MAP.route) { AiMapScreen(aiAssistantRepository) }
                 composable(MainTab.PROFILE.route) {
                     user?.let {
                         ProfileScreen(it, { nav.navigate(AccountRoute.INFO) }, { nav.navigate(AccountRoute.NOTIFICATIONS) },
                             { nav.navigate(AccountRoute.HELP) }, { model.logout(); resetTo(AccountRoute.LOGIN) }, { nav.navigate(AccountRoute.TAGS) },
+                            onCrmAuthorizations = { nav.navigate(AccountRoute.CRM_AUTHORIZATIONS) },
                             avatarRepository = repository)
                     }
                 }

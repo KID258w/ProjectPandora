@@ -1,12 +1,14 @@
 import shutil
 import tempfile
+from datetime import timedelta
 
-from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
+from django.utils import timezone
 from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import AccessToken
 
 from apps.accounts.models import AdminAuditLog, Department, Team, User
+from apps.attachments.models import BusinessAttachment
 
 from .models import CompanyImportantItem, CompanyItemAttachment
 
@@ -57,6 +59,18 @@ class CompanyItemApiTests(APITestCase):
             status=CompanyImportantItem.Status.PUBLISHED, sort_order=sort_order or 0,
         )
         return item
+
+    def ready_attachment(self, original_name="附件.pdf"):
+        return BusinessAttachment.objects.create(
+            uploader=self.admin,
+            purpose=BusinessAttachment.Purpose.COMPANY_ITEM,
+            object_key=f"business-attachments/company-items/test-{BusinessAttachment.objects.count() + 1}",
+            original_name=original_name,
+            mime_type="application/pdf",
+            size_bytes=128,
+            status=BusinessAttachment.Status.READY,
+            orphan_expires_at=timezone.now() + timedelta(hours=1),
+        )
 
     # ---- 管理端 CRUD 与权限 ----
 
@@ -109,16 +123,19 @@ class CompanyItemApiTests(APITestCase):
         self.publish(item_a)
         self.client.post(f"/api/v1/admin/company-items/{item_a}/offline/", {"reason": "过期"}, format="json")
         self.client.put("/api/v1/admin/company-items/order/", {"item_ids": [item_b, item_a]}, format="json")
-        upload = SimpleUploadedFile("a.pdf", b"%PDF", content_type="application/pdf")
-        attachment_id = self.client.post(
-            f"/api/v1/admin/company-items/{item_a}/attachments/", {"file": upload}, format="multipart",
-        ).data["data"]["id"]
-        self.client.delete(f"/api/v1/admin/company-items/{item_a}/attachments/{attachment_id}/")
+        attachment = self.ready_attachment("a.pdf")
+        self.client.patch(
+            f"/api/v1/admin/company-items/{item_a}/", {"attachment_ids": [attachment.pk]}, format="json",
+        )
+        self.client.patch(
+            f"/api/v1/admin/company-items/{item_a}/", {"attachment_ids": []}, format="json",
+        )
 
         logs = AdminAuditLog.objects.filter(module=AdminAuditLog.Module.COMPANY_ITEMS)
         self.assertEqual(set(logs.values_list("action", flat=True)), {
-            "create", "update", "publish", "offline", "reorder", "upload_attachment", "delete_attachment",
+            "create", "update", "publish", "offline", "reorder",
         })
+        self.assertEqual(logs.filter(action="update").count(), 3)
         self.assertTrue(all(row.actor_id == self.admin.pk for row in logs))
 
         listed = self.client.get("/api/v1/admin/audit-logs/?module=company_items&page_size=100").data["data"]
@@ -246,57 +263,68 @@ class CompanyItemApiTests(APITestCase):
         detail = self.client.get(f"/api/v1/app/company-items/{first.pk}/").data["data"]
         self.assertEqual(detail["body"], "正文")
         self.assertNotIn("status", detail)
-        self.assertNotIn("attachments", detail)
+        self.assertEqual(detail["attachments"], [])
 
     # ---- 附件 ----
 
-    def test_attachment_upload_and_delete(self):
+    def test_ready_attachment_can_be_linked_and_unlinked(self):
         item_id = self.create_item().data["data"]["id"]
-        upload = SimpleUploadedFile("值班表.pdf", b"%PDF-1.4 test", content_type="application/pdf")
-        response = self.client.post(
-            f"/api/v1/admin/company-items/{item_id}/attachments/", {"file": upload}, format="multipart",
+        attachment = self.ready_attachment("值班表.pdf")
+        response = self.client.patch(
+            f"/api/v1/admin/company-items/{item_id}/",
+            {"attachment_ids": [attachment.pk]}, format="json",
         )
-        self.assertEqual(response.status_code, 201, response.data)
-        attachment_id = response.data["data"]["id"]
-        self.assertEqual(response.data["data"]["original_name"], "值班表.pdf")
-        self.assertTrue(response.data["data"]["url"].startswith("/media/company-items/"))
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["data"]["attachments"][0]["id"], attachment.pk)
+        self.assertEqual(response.data["data"]["attachments"][0]["original_name"], "值班表.pdf")
+        self.assertEqual(BusinessAttachment.objects.get(pk=attachment.pk).status, BusinessAttachment.Status.LINKED)
 
         detail = self.client.get(f"/api/v1/admin/company-items/{item_id}/").data["data"]
         self.assertEqual(len(detail["attachments"]), 1)
 
-        deleted = self.client.delete(f"/api/v1/admin/company-items/{item_id}/attachments/{attachment_id}/")
-        self.assertEqual(deleted.status_code, 200, deleted.data)
-        self.assertTrue(deleted.data["data"]["deleted"])
-        self.assertFalse(CompanyItemAttachment.objects.filter(pk=attachment_id).exists())
-        self.assertEqual(self.client.delete(
-            f"/api/v1/admin/company-items/{item_id}/attachments/{attachment_id}/",
-        ).status_code, 404)
+        unlinked = self.client.patch(
+            f"/api/v1/admin/company-items/{item_id}/", {"attachment_ids": []}, format="json",
+        )
+        self.assertEqual(unlinked.status_code, 200, unlinked.data)
+        self.assertEqual(unlinked.data["data"]["attachments"], [])
+        self.assertEqual(
+            BusinessAttachment.objects.get(pk=attachment.pk).status,
+            BusinessAttachment.Status.DELETE_PENDING,
+        )
 
     def test_attachment_rejects_oversized_and_wrong_type(self):
-        item_id = self.create_item().data["data"]["id"]
-        payload = SimpleUploadedFile("install.exe", b"MZ", content_type="application/x-msdownload")
-        self.assertEqual(self.client.post(
-            f"/api/v1/admin/company-items/{item_id}/attachments/", {"file": payload}, format="multipart",
-        ).status_code, 400)
+        url = "/api/v1/admin/attachments/upload-intents/"
+        payload = {
+            "purpose": BusinessAttachment.Purpose.COMPANY_ITEM,
+            "original_name": "install.exe",
+            "mime_type": "application/x-msdownload",
+            "size_bytes": 2,
+        }
+        self.assertEqual(self.client.post(url, payload, format="json").status_code, 400)
 
-        with override_settings(COMPANY_ITEM_ATTACHMENT_MAX_BYTES=4):
-            big = SimpleUploadedFile("a.pdf", b"12345", content_type="application/pdf")
-            self.assertEqual(self.client.post(
-                f"/api/v1/admin/company-items/{item_id}/attachments/", {"file": big}, format="multipart",
-            ).status_code, 400)
+        with override_settings(BUSINESS_ATTACHMENT_MAX_BYTES=4):
+            big = {
+                "purpose": BusinessAttachment.Purpose.COMPANY_ITEM,
+                "original_name": "a.pdf",
+                "mime_type": "application/pdf",
+                "size_bytes": 5,
+            }
+            self.assertEqual(self.client.post(url, big, format="json").status_code, 400)
 
-        self.assertEqual(self.client.post(
-            f"/api/v1/admin/company-items/{item_id}/attachments/", {}, format="multipart",
-        ).status_code, 400)
+        self.assertEqual(self.client.post(url, {}, format="json").status_code, 400)
 
-    def test_attachment_of_other_item_cannot_be_deleted(self):
+    def test_attachment_already_linked_to_another_item_cannot_be_reused(self):
         item_a = self.create_item(title="A").data["data"]["id"]
         item_b = self.create_item(title="B").data["data"]["id"]
-        upload = SimpleUploadedFile("a.pdf", b"%PDF", content_type="application/pdf")
-        attachment_id = self.client.post(
-            f"/api/v1/admin/company-items/{item_a}/attachments/", {"file": upload}, format="multipart",
-        ).data["data"]["id"]
-        self.assertEqual(self.client.delete(
-            f"/api/v1/admin/company-items/{item_b}/attachments/{attachment_id}/",
-        ).status_code, 404)
-        self.assertTrue(CompanyItemAttachment.objects.filter(pk=attachment_id).exists())
+        attachment = self.ready_attachment("a.pdf")
+        self.assertEqual(self.client.patch(
+            f"/api/v1/admin/company-items/{item_a}/", {"attachment_ids": [attachment.pk]}, format="json",
+        ).status_code, 200)
+        reused = self.client.patch(
+            f"/api/v1/admin/company-items/{item_b}/", {"attachment_ids": [attachment.pk]}, format="json",
+        )
+        self.assertEqual(reused.status_code, 400, reused.data)
+        self.assertEqual(
+            self.client.get(f"/api/v1/admin/company-items/{item_a}/").data["data"]["attachments"][0]["id"],
+            attachment.pk,
+        )

@@ -105,6 +105,8 @@ dependencies {
     implementation(libs.emas.third.push.huawei)
     implementation(libs.emas.third.push.oppo)
     implementation(libs.emas.third.push.vivo)
+    implementation(libs.markdown.renderer.android)
+    implementation(libs.markdown.renderer.m3)
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
