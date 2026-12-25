@@ -1,6 +1,7 @@
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from io import BytesIO
+from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
@@ -595,6 +596,98 @@ class ImportApiTests(CRMTestBase):
         self.assertEqual(OnlineOrder.objects.get(order_number="ORD-B").payment_status, "已退款")
         self.assertIsNone(Customer.objects.get(mall_username="user_a").real_name)
         self.assertIsNone(OnlineOrder.objects.get(order_number="ORD-A").recipient_phone)
+
+    def test_life_sample_import_matches_six_customers_and_twenty_orders(self):
+        fixture = (
+            Path(__file__).resolve().parent / "test_data" / "mall_export_6_customers_20_orders.xlsx"
+        )
+        response = self.post_workbook(fixture.read_bytes(), name=fixture.name)
+        self.assertEqual(response.status_code, 200, response.data)
+        result = response.data["data"]
+        self.assertEqual(result, {
+            "total_rows": 20,
+            "created_customers": 6,
+            "updated_customers": 0,
+            "created_orders": 20,
+            "updated_orders": 0,
+            "skipped_rows": 0,
+            "row_errors": [],
+        })
+        self.assertEqual(Customer.objects.count(), 6)
+        self.assertEqual(OnlineOrder.objects.count(), 20)
+
+        profiles = {
+            customer.mall_username: customer
+            for customer in Customer.objects.select_related().all()
+        }
+        self.assertEqual(profiles["lin_jiayi88"].real_name, "林嘉怡")
+        self.assertEqual(profiles["lin_jiayi88"].member_expires_on, date(2027, 12, 31))
+        self.assertEqual(profiles["lin_jiayi88"].member_saved_amount, Decimal("286.50"))
+        self.assertEqual((profiles["lin_jiayi88"].member_activity_count, profiles["lin_jiayi88"].member_unwon_count), (2, 0))
+        self.assertEqual(profiles["lin_jiayi88"].online_orders.count(), 4)
+        self.assertEqual(profiles["chen_hr86"].real_name, "陈浩然")
+        self.assertEqual(profiles["chen_hr86"].member_expires_on, date(2026, 12, 18))
+        self.assertEqual(profiles["chen_hr86"].member_saved_amount, Decimal("125.50"))
+        self.assertEqual(profiles["zhou_yq78"].member_saved_amount, Decimal("690.75"))
+        self.assertEqual(profiles["zhou_yq78"].online_orders.count(), 3)
+        self.assertEqual(profiles["sun_my092"].real_name, None)
+        self.assertEqual(profiles["sun_my092"].member_expires_on, None)
+        self.assertEqual(profiles["sun_my092"].member_saved_amount, None)
+        self.assertEqual(profiles["sun_my092"].online_orders.count(), 3)
+        self.assertEqual(profiles["zheng_yx7"].real_name, None)
+        self.assertEqual(profiles["zheng_yx7"].member_expires_on, date(2027, 4, 30))
+        self.assertEqual(profiles["zheng_yx7"].member_saved_amount, Decimal("60.00"))
+        self.assertEqual(profiles["xuzimo_2000"].real_name, "许子墨")
+        self.assertEqual(profiles["xuzimo_2000"].member_expires_on, date(2028, 6, 30))
+        self.assertEqual(profiles["xuzimo_2000"].member_saved_amount, Decimal("800.75"))
+        self.assertEqual(profiles["xuzimo_2000"].online_orders.count(), 4)
+
+        # Raw source statuses and zero amounts are preserved verbatim.
+        self.assertEqual(OnlineOrder.objects.get(order_number="PD20261201-1001").order_status, "已完成")
+        self.assertEqual(OnlineOrder.objects.get(order_number="PD20261201-1001").payment_status, "已支付")
+        self.assertEqual(OnlineOrder.objects.get(order_number="PD20261203-1003").order_status, "售后中")
+        self.assertEqual(OnlineOrder.objects.get(order_number="PD20261206-1006").payment_status, "待支付")
+        self.assertEqual(OnlineOrder.objects.get(order_number="PD20261206-1006").paid_amount, Decimal("0.00"))
+        self.assertEqual(OnlineOrder.objects.get(order_number="PD20261218-1019").order_status, "退款成功")
+        self.assertEqual(OnlineOrder.objects.get(order_number="PD20261218-1019").payment_status, "已退款")
+
+        # Filtering follows the source-status groups and counts on the real workbook.
+        chen = profiles["chen_hr86"]
+        normal = self.client.get(
+            f"/api/v1/admin/crm/customers/{chen.pk}/orders/", {"order_status": "normal"},
+        )
+        self.assertEqual(normal.status_code, 200, normal.data)
+        self.assertEqual(normal.data["data"]["count"], 2)
+        other = self.client.get(
+            f"/api/v1/admin/crm/customers/{chen.pk}/orders/", {"order_status": "other"},
+        )
+        self.assertEqual(other.data["data"]["count"], 1)
+        unpaid = self.client.get(
+            f"/api/v1/admin/crm/customers/{chen.pk}/orders/", {"payment_status": "unpaid"},
+        )
+        self.assertEqual(unpaid.data["data"]["count"], 2)
+        members = self.client.get("/api/v1/admin/crm/customers/", {"membership": "member"})
+        self.assertEqual(members.data["data"]["count"], 5)
+        verified = self.client.get("/api/v1/admin/crm/customers/", {"real_name": "verified"})
+        self.assertEqual(verified.data["data"]["count"], 4)
+
+        # Re-importing the same workbook updates in place and keeps blank profile cells intact.
+        again = self.post_workbook(fixture.read_bytes(), name=fixture.name)
+        self.assertEqual(again.status_code, 200, again.data)
+        self.assertEqual(again.data["data"], {
+            "total_rows": 20,
+            "created_customers": 0,
+            "updated_customers": 6,
+            "created_orders": 0,
+            "updated_orders": 20,
+            "skipped_rows": 0,
+            "row_errors": [],
+        })
+        self.assertEqual(Customer.objects.count(), 6)
+        self.assertEqual(OnlineOrder.objects.count(), 20)
+        lin = Customer.objects.get(mall_username="lin_jiayi88")
+        self.assertEqual(lin.real_name, "林嘉怡")
+        self.assertEqual(lin.member_expires_on, date(2027, 12, 31))
 
     def test_workbook_structure_errors_reject_without_writes(self):
         cases = [

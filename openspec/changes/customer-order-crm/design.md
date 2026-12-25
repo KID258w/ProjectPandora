@@ -95,7 +95,7 @@ Membership validity is derived from the latest imported expiry date, not a separ
 
 ## Open Implementation Checks
 
-- The supplied workbook has only headers. Validate required columns, raw order/payment state values, and date/time formats against a populated export. Blank membership cells preserve prior values per field; numeric `0` is a value.
+- Verified against the populated life-like export (6 customers / 20 orders): all 20 nonblank rows import successfully with raw order/payment status text, date-only/date-time strings, numeric integer/float amounts, zero values, and blank membership cells preserving prior values. Keep validating future exports for 用户名称 uniqueness and unexpected new statuses.
 
 - The product assumption is that mall username is unique and stable. If sample data disproves this, stop matching by that field and obtain a confirmed key before implementation proceeds.
 - Existing Web audit behavior and whether its log already captures import and CRUD operations should be confirmed during integration; this change does not establish a new retention policy.
